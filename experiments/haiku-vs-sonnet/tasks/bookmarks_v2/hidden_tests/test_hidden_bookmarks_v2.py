@@ -331,7 +331,8 @@ def test_folder_and_archived_filters(ana):
     assert titles(ana, folder=a[0]["id"], archived="all") == ["old", "t0"]
     assert titles(ana, archived="true") == ["old"]
     ana("GET", B, 404, params={"folder": str(uuid.uuid4())})
-    for bad in ({"folder": "x"}, {"archived": "maybe"}, {"sort": "url"}, {"limit": 0}, {"limit": 101}, {"cursor": "junk"}):
+    assert ana("GET", B, params={"folder": "x"}).status_code in (404, 422)  # the text allows both
+    for bad in ({"archived": "maybe"}, {"sort": "url"}, {"limit": 0}, {"limit": 101}, {"cursor": "junk"}):
         ana("GET", B, 422, params=bad)
 
 

@@ -127,3 +127,5 @@ The runner was started with `gradflo new` (gradflo `07b0e06`, `classification` t
 - One hidden test may take at most 45 seconds, so that one endless request cannot cost a run its whole score.
 
 **2026-12-22, during the second trial: one hidden test corrected.** The first `bookmarks_v2` run (Sonnet) failed two hidden tests because it answered 403, not 404, when a user tried to manage a folder that is shared with them. The task's text supports both answers, so the tests now accept both, for every arm. That run was scored again (34 of 36 before, 36 of 36 after); its `run.json` keeps the old result under `scored_before`.
+
+**2026-12-22, during the second trial: a second hidden test corrected.** The first Haiku run of `bookmarks_v2` failed two hidden tests. One failure is a real bug and stands: deleting a folder that contains a folder of the same name gives a 500. The other was a 404 instead of a 422 for `folder=x`. The text can be read either way ("invalid values are a 422", "any other id is a 404"), so the test now accepts both, for every arm. That run was scored again (34 of 36 before, 35 of 36 after).
