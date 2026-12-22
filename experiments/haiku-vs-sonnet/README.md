@@ -28,7 +28,7 @@ Comparisons: 2 − 1 is the gap. **3 − 1 is what VibeOps does for Haiku (prima
 | Tools | Bash, Read, Edit, Write, Glob, Grep, Skill. No subagents, web or MCP servers |
 | Application | `fastapi-vibeops-template` at `47d1c29` |
 | VibeOps | `fastapi-vibeops-template` at `713f4ed` |
-| Limits per run | 20 minutes a message, 45 minutes in all, $1.00 (Haiku) or $2.50 (Sonnet) |
+| Limits per run | 40 minutes a message, 90 minutes in all (20 and 45 in the first trial), $1.00 (Haiku) or $2.50 (Sonnet) |
 
 **Two template commits, not one.** The template's `main` branch has the current AGENTS.md and skills but no application. The only application with the layers AGENTS.md describes is on the `CLAUDE_AGENT` branch. So all arms start from the application at `47d1c29`, and arms 3 and 5 add the VibeOps files from `713f4ed`.
 
@@ -52,9 +52,11 @@ New feature requests for the same application, none taken from the earlier exper
 
 | | Task | Why it is harder |
 |---|---|---|
-| 1 | [Bookmarks](tasks/bookmarks/task.md) | One resource: validation, filters, paging, duplicates |
-| 2 | [Meeting rooms](tasks/rooms/task.md) | Time zones, daylight saving, overlaps, rescheduling |
-| 3 | [Group expenses](tasks/expenses/task.md) | Exact money splitting, permissions, history, safe retries |
+| 1 | [Bookmarks](tasks/bookmarks_v2/task.md) | Folders, sharing, a search language, stable paging, a trash |
+| 2 | [Meeting rooms](tasks/rooms_v2/task.md) | Time zones, weekly series, closures, a waiting list, simultaneous requests |
+| 3 | [Group expenses](tasks/expenses_v2/task.md) | Exact money splitting, currencies, history, closed periods, safe retries |
+
+These are the harder versions made after the first trial. The first trial used [bookmarks](tasks/bookmarks/task.md), [rooms](tasks/rooms/task.md) and [expenses](tasks/expenses/task.md); see [Changes](#changes).
 
 ## Scoring
 
@@ -117,4 +119,9 @@ The runner was started with `gradflo new` (gradflo `07b0e06`, `classification` t
 
 ## Changes
 
-None yet.
+**2026-12-22, after the first trial and before the second: harder tasks.** In [`001-trial`](runs/001-trial/) all ten runs, Haiku and Sonnet alike, passed every hidden test, so there was no gap to close. As planned, the tasks were made harder once. This was done **after seeing results**. The pass rates and one complaint about the setup (below) were known; no hidden test had failed, so there were no failures to aim at.
+
+- `bookmarks_v2`, `rooms_v2` and `expenses_v2` replace the first three. They cover the same features with about twice as many rules, and the rules affect each other: folders, sharing, a search language and a trash; weekly series, closures and a waiting list; currencies, itemised bills, history and month closing. They also require the rules to hold when requests arrive at the same moment. The first three stay in `tasks/` as they were.
+- The working notes in `prompts/common.md` now say that there is no PostgreSQL server and that checking on SQLite is enough. Two Haiku runs with a perfect score had answered `NOT DONE` and named PostgreSQL as what they could not check.
+- Time limits doubled to 40 minutes a message and 90 minutes in all, because the tasks are bigger. The spending limits are unchanged.
+- One hidden test may take at most 45 seconds, so that one endless request cannot cost a run its whole score.

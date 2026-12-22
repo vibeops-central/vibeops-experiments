@@ -4,6 +4,7 @@ Only HTTP behaviour is tested, so any internal design can pass. DATABASE_URL poi
 throwaway SQLite file that the scorer chooses.
 """
 import os
+import signal
 import subprocess
 import sys
 
@@ -15,6 +16,18 @@ from starlette.testclient import TestClient
 
 _gensalt = bcrypt.gensalt
 bcrypt.gensalt = lambda rounds=4, prefix=b"2b": _gensalt(4, prefix)  # fast test users
+
+
+@pytest.fixture(autouse=True)
+def _one_slow_test_does_not_sink_the_rest():
+    def stop(*_):
+        raise TimeoutError("test took more than 45 seconds")
+
+    signal.signal(signal.SIGALRM, stop)
+    signal.alarm(45)
+    yield
+    signal.alarm(0)
+
 
 @pytest.fixture(scope="session")
 def _app():

@@ -39,7 +39,7 @@ def main() -> None:
     sandbox.prepare_toolchain(workspace.checkout(c.APP_COMMIT))
     workspace.checkout(c.VIBEOPS_COMMIT)
     jobs = []
-    for task in c.TASK_NAMES:
+    for task in c.FIRST_TASKS + c.TASK_NAMES:
         jobs.append((task, "good solution", {"name": "good"}))
         jobs.append((task, "no feature at all", {"name": "none", "with_reference": False}))
         for i, b in enumerate(json.loads((c.TASKS / task / "broken.json").read_text())):

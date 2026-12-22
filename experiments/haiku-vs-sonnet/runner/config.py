@@ -31,12 +31,13 @@ ARMS = {
     4: {"name": "haiku, same money", "model": "haiku", "vibeops": False, "topup": True},
     5: {"name": "sonnet + VibeOps", "model": "sonnet", "vibeops": True, "topup": False},
 }
-TASK_NAMES = ["bookmarks", "rooms", "expenses"]
+TASK_NAMES = ["bookmarks_v2", "rooms_v2", "expenses_v2"]
+FIRST_TASKS = ["bookmarks", "rooms", "expenses"]  # used in 001-trial only: no gap
 
 GATE_ROUNDS = 3  # times failing checks are sent back in the VibeOps arms
 TOPUP_ROUNDS = 12  # most neutral "check your work" messages in arm 4
-TURN_TIMEOUT = 1200  # seconds for one message to a candidate
-RUN_TIMEOUT = 2700  # seconds for all of a candidate's messages
+TURN_TIMEOUT = 2400  # seconds for one message to a candidate
+RUN_TIMEOUT = 5400  # seconds for all of a candidate's messages
 RUN_BUDGET = {"haiku": 1.00, "sonnet": 2.50}  # USD at list price; a runaway stop
 PLANTED_BUGS = 5
 

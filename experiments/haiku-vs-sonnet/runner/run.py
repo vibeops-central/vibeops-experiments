@@ -1,6 +1,7 @@
 """Run candidates and score them.
 
-    uv run python run.py trial            the pre-registered trial (arms 1 and 2)
+    uv run python run.py trial                    the pre-registered trial (arms 1 and 2)
+    uv run python run.py trial 002-trial-harder   its one repeat with harder tasks
     uv run python run.py one ARM TASK ID  a single run, for debugging the harness
 """
 import json
@@ -261,6 +262,10 @@ class Budget:
 # Arms alternate so that time of day and cache state do not favour one of them.
 TRIAL = [(1, "rooms"), (2, "rooms"), (2, "expenses"), (1, "expenses"), (1, "bookmarks"),
          (2, "bookmarks"), (2, "rooms"), (1, "rooms"), (1, "expenses"), (2, "expenses")]
+# The repeat with harder tasks. A Haiku run comes last because a Sonnet run reserves more of the cap.
+HARDER = [(1, "rooms_v2"), (2, "rooms_v2"), (2, "expenses_v2"), (1, "expenses_v2"),
+          (2, "bookmarks_v2"), (1, "bookmarks_v2"), (2, "rooms_v2"), (1, "rooms_v2"),
+          (2, "expenses_v2"), (1, "expenses_v2")]
 
 
 def trial(name: str, cap: float) -> None:
@@ -291,7 +296,7 @@ def trial(name: str, cap: float) -> None:
             budget.settle(worst, cost)
 
     with ThreadPoolExecutor(3) as pool:
-        for f in [pool.submit(job, n, a, t) for n, (a, t) in enumerate(TRIAL, 1)]:
+        for f in [pool.submit(job, n, a, t) for n, (a, t) in enumerate(HARDER if "harder" in name else TRIAL, 1)]:
             f.result()
     print(f"spent on trials so far: ${budget.spent:.2f} of ${cap}", flush=True)
 

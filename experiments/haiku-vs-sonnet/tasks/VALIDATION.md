@@ -41,5 +41,50 @@ Made by `validate.py`; no model involved. A solution "works" only if every hidde
 | expenses | Members can leave with a balance | 38 of 39 | `test_removing_members_rules` |
 | expenses | Balances ignore as_of for settlements | 38 of 39 | `test_balances_as_of_a_day` |
 | expenses | Transfers follow joining order, not size | 37 of 39 | `test_transfers_match_largest_debt_with_largest_credit`, `test_transfers_reorder_after_each_step` |
+| bookmarks_v2 | good solution | 36 of 36 | none |
+| bookmarks_v2 | no feature at all | 0 of 36 | `test_create`, `test_cursor_belongs_to_its_search`, `test_deleting_a_folder_can_clash`, `test_deleting_a_folder_moves_its_content_up` and 32 more |
+| bookmarks_v2 | No lock between simultaneous requests | 35 of 36 | `test_simultaneous_creates_give_one_bookmark` |
+| bookmarks_v2 | Default port counts as a difference | 35 of 36 | `test_same_url` |
+| bookmarks_v2 | OR binds looser than the space | 35 of 36 | `test_search_or` |
+| bookmarks_v2 | site: matches the end of any host | 34 of 36 | `test_search_not`, `test_search_site` |
+| bookmarks_v2 | Restoring ignores a new bookmark for the same URL | 35 of 36 | `test_restore_conflicts_with_a_new_bookmark` |
+| bookmarks_v2 | Depth checked without the folders below | 35 of 36 | `test_folder_depth` |
+| bookmarks_v2 | A folder clashes with the one being deleted | 35 of 36 | `test_deleting_a_folder_moves_its_content_up` |
+| bookmarks_v2 | Shared bookmarks answer 404 to changes | 35 of 36 | `test_shared_bookmarks_are_read_only` |
+| bookmarks_v2 | Only the shared folder itself is readable | 34 of 36 | `test_sharing_follows_the_tree`, `test_sharing_gives_read_access_below` |
+| bookmarks_v2 | The cursor is an offset | 33 of 36 | `test_paging`, `test_paging_while_things_change`, `test_paging_with_equal_titles` |
+| bookmarks_v2 | The cursor works with any search | 35 of 36 | `test_cursor_belongs_to_its_search` |
+| bookmarks_v2 | Renaming a tag skips the trash | 34 of 36 | `test_rename_tag`, `test_works_on_migrated_database` |
+| bookmarks_v2 | Equal titles can be skipped between pages | 35 of 36 | `test_paging_with_equal_titles` |
+| rooms_v2 | good solution | 49 of 49 | none |
+| rooms_v2 | no feature at all | 0 of 49 | `test_a_closure_can_free_time_around_it`, `test_a_series_counts_once_towards_the_limit`, `test_an_entry_that_does_not_fit_does_not_block_others`, `test_availability` and 45 more |
+| rooms_v2 | No lock between simultaneous requests | 47 of 49 | `test_simultaneous_bookings_of_one_time`, `test_simultaneous_bookings_respect_the_limit` |
+| rooms_v2 | Overnight periods ignore the day they started | 46 of 49 | `test_availability_overnight_lists_the_whole_period`, `test_overnight_opening_belongs_to_the_day_it_starts`, `test_round_the_clock_room_is_a_new_period_each_day` |
+| rooms_v2 | Series repeat in UTC | 46 of 49 | `test_reschedule_following_uses_local_time`, `test_series_keeps_local_time_across_a_clock_change`, `test_series_start_in_the_skipped_hour` |
+| rooms_v2 | Every booking of a series counts towards the limit | 48 of 49 | `test_a_series_counts_once_towards_the_limit` |
+| rooms_v2 | Later bookings move by elapsed time, not local time | 48 of 49 | `test_reschedule_following_uses_local_time` |
+| rooms_v2 | Later bookings keep their own length | 47 of 49 | `test_reschedule_following_gives_all_the_new_length`, `test_reschedule_following_moves_later_ones_only` |
+| rooms_v2 | Moving bookings block each other | 47 of 49 | `test_moved_bookings_do_not_block_each_other`, `test_reschedule_following_gives_all_the_new_length` |
+| rooms_v2 | Closing a room does not look at the waiting list | 48 of 49 | `test_a_closure_can_free_time_around_it` |
+| rooms_v2 | The first waiting entry that can't be booked blocks the rest | 45 of 49 | `test_an_entry_that_does_not_fit_does_not_block_others`, `test_series_changes_free_time_for_waiting_users`, `test_several_entries_can_be_booked_at_once`, `test_waiting_users_at_their_limit_are_passed_over` |
+| rooms_v2 | Waiting users are booked beyond their limit | 48 of 49 | `test_waiting_users_at_their_limit_are_passed_over` |
+| rooms_v2 | Closures counted as late cancellations | 48 of 49 | `test_closure_is_never_a_late_cancellation` |
+| rooms_v2 | Overlapping closures shorten each other in availability | 48 of 49 | `test_availability` |
+| rooms_v2 | Only the first occurrence is checked against the opening hours | 48 of 49 | `test_series_time_rule_checked_for_every_occurrence` |
+| expenses_v2 | good solution | 43 of 43 | none |
+| expenses_v2 | no feature at all | 0 of 43 | `test_balances_as_of_a_day`, `test_closing_the_books`, `test_conversion_rounds_half_up`, `test_deleted_expense_is_gone` and 39 more |
+| expenses_v2 | No lock between simultaneous requests | 41 of 43 | `test_simultaneous_retries_create_one_expense`, `test_simultaneous_settlements_stay_within_what_is_owed` |
+| expenses_v2 | Conversion rounds halves to even | 42 of 43 | `test_conversion_rounds_half_up` |
+| expenses_v2 | Conversion in floating point | 42 of 43 | `test_conversion_rounds_half_up` |
+| expenses_v2 | Each item is rounded on its own | 42 of 43 | `test_itemised_bill_rounds_once_at_the_end` |
+| expenses_v2 | Leftover cents go to the first in the list | 41 of 43 | `test_equal_and_shares`, `test_exact_split_in_another_currency` |
+| expenses_v2 | Payers who left do not freeze an expense | 40 of 43 | `test_expenses_with_former_members_are_frozen`, `test_transfer_ties_go_to_whoever_joined_first`, `test_transfers` |
+| expenses_v2 | An expense can be moved out of a closed period | 42 of 43 | `test_nothing_changes_in_a_closed_period` |
+| expenses_v2 | Reverting ignores the current date | 42 of 43 | `test_reverting_respects_closed_periods` |
+| expenses_v2 | Reverting ignores who has left | 42 of 43 | `test_revert_needs_everyone_present` |
+| expenses_v2 | Closed books checked before a retry is recognised | 42 of 43 | `test_retry_returns_the_first_response` |
+| expenses_v2 | Settlements can be dated in a closed period | 42 of 43 | `test_nothing_changes_in_a_closed_period` |
+| expenses_v2 | Statement leaves out lines that change nothing | 42 of 43 | `test_statement_payer_and_sharer_and_zero_lines` |
+| expenses_v2 | Statement opening balance includes the first day | 41 of 43 | `test_statement`, `test_statement_errors_and_agreement_with_balances` |
 
 **All as expected: yes.**

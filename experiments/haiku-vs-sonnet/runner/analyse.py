@@ -98,7 +98,7 @@ def main() -> None:
             d, ci, _ = difference(runs, a, b)
             print(f"arm {a} - arm {b}: {100 * d:+.1f} points ({100 * ci[0]:+.1f} to {100 * ci[1]:+.1f})")
     print("\nHidden tests that failed, by task and arm:")
-    for t in c.TASK_NAMES:
+    for t in sorted({r["task"] for r in runs}):
         for arm in sorted({r["arm"] for r in runs}):
             bad = {}
             for r in runs:
