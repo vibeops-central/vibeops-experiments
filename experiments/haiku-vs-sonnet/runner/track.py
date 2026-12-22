@@ -11,6 +11,8 @@ os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
 LOCK = threading.Lock()
 SECRETS = [
     (re.compile(r"sk-ant-[\w-]+"), "[removed]"),
+    # throwaway tokens that a candidate's own tests print
+    (re.compile(r"eyJ[A-Za-z0-9_-]{20,}(\.[\w-]+)*\.?"), "[test token]"),
     (re.compile(r"\b(?:gh[pousr]|github_pat)_\w{20,}"), "[removed]"),
     (re.compile(r"\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,}"), "[jwt]"),
 ]
