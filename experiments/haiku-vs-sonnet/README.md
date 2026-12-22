@@ -1,6 +1,6 @@
 # Experiment: haiku-vs-sonnet (pre-registration)
 
-**Status:** plan written before any candidate run. Later changes are listed under [Changes](#changes), with the date and the reason.
+**Status: stopped after the trial, because there was no gap for VibeOps to close. See [TRIAL.md](TRIAL.md).** The rest of this page is the plan, written before any candidate run. Later changes are listed under [Changes](#changes), with the date and the reason.
 
 ## Question
 
@@ -131,3 +131,5 @@ The runner was started with `gradflo new` (gradflo `07b0e06`, `classification` t
 **2026-12-22, during the second trial: a second hidden test corrected.** The first Haiku run of `bookmarks_v2` failed two hidden tests. One failure is a real bug and stands: deleting a folder that contains a folder of the same name gives a 500. The other was a 404 instead of a 422 for `folder=x`. The text can be read either way ("invalid values are a 422", "any other id is a 404"), so the test now accepts both, for every arm. That run was scored again (34 of 36 before, 35 of 36 after).
 
 **A failure that was left as it is.** In `002-trial-harder-08` (Haiku, `rooms_v2`) six hidden tests fail for one reason: the code expects `scope` for rescheduling in the query string. The task lists it with the body fields, and mentions a query parameter only for cancelling. The rest of its rescheduling logic looks right. The failure counts, but the results are also reported without it.
+
+**2026-12-22, last run of the second trial: lower spending limit.** Run 07 (Sonnet, `rooms_v2`) was held back because its $2.50 limit could have passed the $10 cap by $0.16. It ran last, with a limit of $2.30. It cost $0.60, so the limit had no effect.

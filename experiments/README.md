@@ -17,7 +17,8 @@ experiments/
         results.md
 
   haiku-vs-sonnet/         — does VibeOps close the Haiku to Sonnet gap, and at what cost?
-    README.md              — pre-registration
+    README.md              — pre-registration and changes
+    TRIAL.md               — trial result: no gap, so the experiment stopped
     tasks/ runner/ runs/
 
   skills-modularisation/
