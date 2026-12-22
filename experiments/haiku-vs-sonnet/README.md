@@ -1,0 +1,116 @@
+# Experiment: haiku-vs-sonnet (pre-registration)
+
+**Status:** plan written before any candidate run. Later changes are listed under [Changes](#changes), with the date and the reason.
+
+## Question
+
+Does VibeOps make Claude Haiku build features as well as Claude Sonnet, and what does each working feature cost?
+
+## Arms
+
+| # | Arm | Model | What it gets |
+|---|---|---|---|
+| 1 | Haiku alone | Haiku | The application and the task. No VibeOps guidance or checks. |
+| 2 | Sonnet alone | Sonnet | The same as arm 1. |
+| 3 | Haiku + VibeOps | Haiku | AGENTS.md, skills, spec first, and checks that send failing work back. |
+| 4 | Haiku, same money | Haiku | Arm 1, then "Check your work and continue" until it has spent about what arm 3 spent. |
+| 5 | Sonnet + VibeOps | Sonnet | Arm 3 with Sonnet. |
+
+Comparisons: 2 − 1 is the gap. **3 − 1 is what VibeOps does for Haiku (primary).** 3 − 4 separates VibeOps from simply trying more. 5 − 2 shows whether VibeOps also lifts Sonnet, in which case Haiku has not caught up with a Sonnet that uses it.
+
+### Held fixed
+
+| | |
+|---|---|
+| Models | `claude-haiku-5-5`, `claude-sonnet-5-6` (current versions on 2026-12-22) |
+| Effort | `medium` for both, the default of both models |
+| Claude Code | 2.1.356, headless (`claude -p`) |
+| Tools | Bash, Read, Edit, Write, Glob, Grep, Skill. No subagents, web or MCP servers |
+| Application | `fastapi-vibeops-template` at `47d1c29` |
+| VibeOps | `fastapi-vibeops-template` at `713f4ed` |
+| Limits per run | 20 minutes a message, 45 minutes in all, $1.00 (Haiku) or $2.50 (Sonnet) |
+
+**Two template commits, not one.** The template's `main` branch has the current AGENTS.md and skills but no application. The only application with the layers AGENTS.md describes is on the `CLAUDE_AGENT` branch. So all arms start from the application at `47d1c29`, and arms 3 and 5 add the VibeOps files from `713f4ed`.
+
+**What "VibeOps removed" means.** Arms 1, 2 and 4 lack `AGENTS.md`, `CLAUDE.md`, both skills folders, `specs/`, `tests/bdd/` and the `Makefile`. They keep the same application, its unit and integration tests and the same installed tools (pytest, ruff, mypy, alembic).
+
+### How VibeOps is run in arms 3 and 5
+
+1. The task is sent. AGENTS.md tells the agent to write a spec and Gherkin scenarios, then stop for approval.
+2. The runner always answers `proceed`. No person reviews the spec, so this tests VibeOps without its human review step.
+3. When the agent stops, the runner runs the checks AGENTS.md and the testing skill ask for. A failure goes back to the agent with the output, at most 3 times: a new spec exists; new Gherkin scenarios exist; no existing test was deleted; all tests pass; every scenario has a running test; coverage of `src/services` is at least 80%; ruff finds no more problems than the 13 the application starts with; mypy passes.
+
+The template describes these checks but ships no tool that runs them (`vibecheck` is mentioned but is not in the repository), so `runner/gates.py` implements them. **The checks never see the hidden tests.**
+
+### How the money is matched in arm 4
+
+In the full run each arm 4 run is paired with an arm 3 run on the same task that finished earlier. Arm 4 gets the neutral message until its spending reaches its partner's, at most 12 times.
+
+## Tasks
+
+New feature requests for the same application, none taken from the earlier experiments (which used registration and login, and a status-code fix). The full texts are what the candidates get, inside `prompts/common.md`, which is the same for every arm.
+
+| | Task | Why it is harder |
+|---|---|---|
+| 1 | [Bookmarks](tasks/bookmarks/task.md) | One resource: validation, filters, paging, duplicates |
+| 2 | [Meeting rooms](tasks/rooms/task.md) | Time zones, daylight saving, overlaps, rescheduling |
+| 3 | [Group expenses](tasks/expenses/task.md) | Exact money splitting, permissions, history, safe retries |
+
+## Scoring
+
+**Hidden tests (main score).** Written from each task's text before any run. They use only the HTTP API, so any internal design can pass. A test function counts as passed only if all of its cases pass, so each behaviour has the same weight. A run's *hidden score* is the share passed. A feature is **working** only if every hidden test passes. [VALIDATION.md](tasks/VALIDATION.md) shows that a good solution passes and broken ones fail.
+
+**Planted bugs.** Up to 5 small bugs are planted, one at a time, in the source files the agent wrote or changed: a flipped comparison, a skipped check, an off-by-one, a dropped call and so on, chosen by a seeded random draw. A bug counts only if it breaks at least one hidden test that passed and at most a quarter of them. It is caught if a test in the agent's own suite that passed before now fails.
+
+**Recorded for every run:** hidden score, the agent's own test result, whether it said it was done, attempts (messages sent), tokens, list-price cost, time and exit state. Crashes, timeouts and budget stops stay in the results, scored on whatever is in the workspace.
+
+**Cost** is Claude Code's list-price figure, cross-checked against a separate calculation from the token counts. The sign-in is a Claude account, so this is what the tokens would cost at list price, not what was billed.
+
+## Analysis
+
+Tasks count equally: averages are taken per task, then across tasks. Intervals are 95% bootstrap intervals that resample runs within each arm and task (10,000 draws).
+
+- **Gap:** hidden score of arm 2 − arm 1.
+- **Share of the gap closed:** (arm 3 − arm 1) ÷ (arm 2 − arm 1), reported only if the interval of the gap is above zero. Otherwise there is no gap to close, and only the differences are reported.
+- **Cost per working feature:** all the money an arm spent, failures included, divided by its working features. With none, it is reported as "none for $X".
+
+| Result | Rule |
+|---|---|
+| VibeOps **closes the gap** | At least 80% closed, with the whole interval above 50% |
+| VibeOps **narrows the gap** | The interval of arm 3 − arm 1 is above zero, but the rule above is not met |
+| **No effect found** | The interval of arm 3 − arm 1 includes zero |
+| **No useful effect** | As above, and the whole interval of the share closed is below 25% |
+| VibeOps **hurts** | The interval of arm 3 − arm 1 is below zero |
+
+A gain in arm 3 is credited to VibeOps rather than to extra spending only if the interval of arm 3 − arm 4 is also above zero.
+
+## Trial
+
+Arms 1 and 2, 5 runs each (bookmarks 1, rooms 2, expenses 2), at most $10 at list price. There **is a gap** if Sonnet's hidden score is at least 5 percentage points above Haiku's, averaged over tasks. If not, the tasks are made harder once and the trial is repeated within the same $10. If there is still no gap, the experiment stops.
+
+Trial runs never count in the final result. The number of runs for the full experiment is set from the trial's spread, and approved by the owner before it starts.
+
+## Full run (after approval)
+
+All five arms in mixed order, at most $25 at list price, stopping at the cap.
+
+## Isolation
+
+Each candidate is a separate headless Claude Code process in a fresh workspace, running as an unprivileged user in its own namespaces (`runner/sandbox.py`). `/home`, `/root`, `/tmp` and `/srv` are empty inside, so this repository, the hidden tests, other runs and personal settings, memory and skills are not there. The only network address it can reach is `api.anthropic.com`. Every blocked attempt is logged.
+
+## Known limits
+
+- Three features in one small FastAPI application, one effort level and one version of each model. Other work may turn out differently.
+- The hidden tests were written by Claude (Opus 5.6), as were the tasks and the runner. A rule read differently from the task's text would count against a candidate.
+- Approval is automatic, so the value of a person reviewing the spec is not measured.
+- Planted bugs are small mechanical changes, not the mistakes people typically make.
+
+## Files
+
+`tasks/` tasks, hidden tests, reference and broken solutions · `prompts/` every message sent to a candidate · `runner/` the gradflo project that runs, scores and tracks · `runs/` one folder per run with its record, diff and transcript
+
+The runner was started with `gradflo new` (gradflo `07b0e06`, `classification` template, with the sample training script and container files removed). The gradflo template for agent experiments was not ready on 2026-12-22.
+
+## Changes
+
+None yet.

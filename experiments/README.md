@@ -16,6 +16,10 @@ experiments/
       001-gotchas-validation/
         results.md
 
+  haiku-vs-sonnet/         — does VibeOps close the Haiku to Sonnet gap, and at what cost?
+    README.md              — pre-registration
+    tasks/ runner/ runs/
+
   skills-modularisation/
     README.md              — experiment spec
     runs/
