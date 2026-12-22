@@ -96,7 +96,11 @@ All five arms in mixed order, at most $25 at list price, stopping at the cap.
 
 ## Isolation
 
-Each candidate is a separate headless Claude Code process in a fresh workspace, running as an unprivileged user in its own namespaces (`runner/sandbox.py`). `/home`, `/root`, `/tmp` and `/srv` are empty inside, so this repository, the hidden tests, other runs and personal settings, memory and skills are not there. The only network address it can reach is `api.anthropic.com`. Every blocked attempt is logged.
+Each candidate is a separate headless Claude Code process with a fresh workspace, home folder and configuration (`runner/sandbox.py`). Claude Code signs in with this session's own sign-in, without an API key. What the model does is confined:
+
+- Every shell command runs as an unprivileged user in its own namespaces, with no network. `/home`, `/root`, `/tmp` and `/srv` are empty there, so this repository, the hidden tests, other runs, personal settings and the sign-in are not there.
+- The file tools work inside the workspace only. Refused calls are recorded.
+- No memory, no user settings, no MCP servers and no bundled skills beyond the two Claude Code always loads (`doctor`, `plugin-authoring`), which are the same in every arm.
 
 ## Known limits
 

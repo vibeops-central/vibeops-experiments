@@ -7,7 +7,7 @@ The plan is in [`../README.md`](../README.md).
 |---|---|
 | `config.py` | Everything held fixed: versions, arms, limits, prices |
 | `workspace.py` | Builds a fresh workspace from the pinned template commits |
-| `sandbox.py`, `netproxy.py` | Isolation. The Claude API is the only reachable address |
+| `sandbox.py` | Isolation: commands run as an unprivileged user with no network |
 | `run.py` | Talks to the candidates, enforces the money cap, saves the evidence |
 | `gates.py` | The VibeOps checks (arms 3 and 5) |
 | `score.py` | Hidden tests and planted bugs |

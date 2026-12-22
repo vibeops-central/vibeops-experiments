@@ -1,20 +1,38 @@
-"""Run a command as an unprivileged user that sees one run folder and (at most) the Claude API.
+"""Isolation for candidates and for scoring their code.
 
-Own mount, PID, IPC and network namespaces. /home, /root, /srv, /tmp, /mnt and the like are
-replaced by empty folders, so this repository, the hidden tests, other runs and the signed-in
-user's settings do not exist inside. All capabilities are dropped.
+Claude Code itself runs outside the sandbox so that it signs in the way it normally does; the
+sign-in is never read, copied or passed on by this code. What the model does is confined:
+
+- Every Bash command runs through `boxed.sh` (CLAUDE_CODE_SHELL_PREFIX): an unprivileged user with
+  no capabilities, own mount, PID, IPC and network namespaces, and no network. /home, /root, /srv,
+  /tmp and the like are empty there, so this repository, the hidden tests, other runs and the
+  user's files and sign-in do not exist.
+- The file tools (Read, Edit, Write, Glob, Grep) are allowed inside /work/app only; anything else
+  is refused without asking (permission mode `dontAsk`).
 """
+import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 import config as c
 
 UID = 4242
+BASE_ENV = {
+    "PATH": f"{c.TOOLCHAIN}/venv/bin:/usr/local/bin:/usr/bin:/bin",
+    "HOME": "/work/tmp",
+    "TMPDIR": "/work/tmp",
+    "LANG": "C.UTF-8",
+    "UV_OFFLINE": "1",
+    "UV_NO_SYNC": "1",
+    "UV_PROJECT_ENVIRONMENT": f"{c.TOOLCHAIN}/venv",
+    "PYTHONDONTWRITEBYTECODE": "1",
+}
+# $1 is the folder to show as /work; the rest is the command.
 SETUP = r"""
 set -e
 mkdir -p /work && mount --bind "$1" /work
@@ -28,34 +46,17 @@ fcntl.ioctl(s, 0x8914, struct.pack("16sH14s", b"lo", 0x1 | 0x40, b""))  # bring 
 PY
 shift
 cd /work/app
+umask 000
 exec setpriv --reuid 4242 --regid 4242 --clear-groups --no-new-privs \
-  --bounding-set=-all --inh-caps=-all -- bash -c '
-    if [ -S /work/net/proxy.sock ]; then
-      python3 -I /opt/candidate-toolchain/netproxy.py forward /work/net/proxy.sock &
-      for i in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null && break; sleep 0.1; done
-    fi
-    "$@"' bash "$@"
+  --bounding-set=-all --inh-caps=-all -- "$@"
 """
-
-BASE_ENV = {
-    "PATH": f"{c.TOOLCHAIN}/venv/bin:/usr/local/bin:/usr/bin:/bin",
-    "HOME": "/work/home",
-    "TMPDIR": "/work/tmp",
-    "LANG": "C.UTF-8",
-    "UV_OFFLINE": "1",
-    "UV_NO_SYNC": "1",
-    "UV_PROJECT_ENVIRONMENT": f"{c.TOOLCHAIN}/venv",
-    "PYTHONDONTWRITEBYTECODE": "1",
-}
-CLAUDE_ENV = {
-    "HTTPS_PROXY": "http://127.0.0.1:8080",
-    "NODE_EXTRA_CA_CERTS": f"{c.TOOLCHAIN}/ca.crt",
-    "SSL_CERT_FILE": f"{c.TOOLCHAIN}/ca.crt",
-    "CLAUDE_CONFIG_DIR": "/work/home/.claude",
-    "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
-    "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1",
-    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-    "DISABLE_AUTOUPDATER": "1",
+UNSHARE = ["unshare", "--mount", "--net", "--ipc", "--pid", "--fork", "--kill-child",
+           "--mount-proc", "--propagation", "private", "bash", "-c", SETUP, "sandbox"]
+SETTINGS = {
+    "permissions": {
+        "defaultMode": "dontAsk",
+        "allow": ["Bash", "Skill", "Read(//work/app/**)", "Edit(//work/app/**)"],
+    },
 }
 
 
@@ -67,51 +68,74 @@ def prepare_toolchain(app_checkout: Path) -> None:
         subprocess.run(["uv", "sync", "--frozen", "--no-install-project", "-q",
                         "--python", "/usr/local/bin/python3.13", "--link-mode", "copy"],
                        cwd=app_checkout, env=env, check=True)
-        uv = shutil.which("uv")
-        shutil.copy(uv, c.TOOLCHAIN / "venv/bin/uv")
-    shutil.copy(c.HERE / "netproxy.py", c.TOOLCHAIN)
-    shutil.copy(os.environ["NODE_EXTRA_CA_CERTS"], c.TOOLCHAIN / "ca.crt")
+        shutil.copy(shutil.which("uv"), c.TOOLCHAIN / "venv/bin/uv")
+        subprocess.run([str(c.TOOLCHAIN / "venv/bin/python"), "-m", "compileall", "-q",
+                        str(c.TOOLCHAIN / "venv/lib")], check=False, stdout=subprocess.DEVNULL)
+    env = " ".join(f"{k}={shlex.quote(v)}" for k, v in BASE_ENV.items())
+    (c.TOOLCHAIN / "boxed.sh").write_text(
+        "#!/bin/bash\n# Claude Code calls this with one argument: the shell command to run.\n"
+        f"exec env -i {env} {shlex.join(UNSHARE)} /work bash -c \"$1\"\n")
     subprocess.run(["chmod", "-R", "a+rX,go-w", str(c.TOOLCHAIN)], check=True)
+    (c.TOOLCHAIN / "boxed.sh").chmod(0o755)
 
 
 def make_run_folder(root: Path) -> None:
-    for d in ("app", "home", "tmp", "net"):
+    for d in ("app", "tmp"):
         (root / d).mkdir(parents=True, exist_ok=True)
 
 
 def give_to_candidate(root: Path) -> None:
     subprocess.run(["chown", "-R", f"{UID}:{UID}", str(root)], check=True)
+    subprocess.run(["chmod", "-R", "a+rwX", str(root)], check=True)
 
 
-def run(root: Path, argv: list[str], *, claude=False, env=None, stdin="", timeout=600,
-        stdout=None) -> tuple[int | None, str, float]:
-    """Returns (exit code or None on timeout, combined output or '' if redirected, seconds)."""
-    full = {**BASE_ENV, **(CLAUDE_ENV if claude else {}), **(env or {})}
-    proxy = None
-    sock = root / "net/proxy.sock"
-    if claude:
-        sock.unlink(missing_ok=True)
-        proxy = subprocess.Popen([sys.executable, "-I", str(c.HERE / "netproxy.py"), "serve",
-                                  str(sock), str(root.parent / f"{root.name}.net.log")])
-        while not sock.exists():
-            time.sleep(0.05)
-    started = time.monotonic()
-    proc = subprocess.Popen(
-        ["unshare", "--mount", "--net", "--ipc", "--pid", "--fork", "--kill-child",
-         "--mount-proc", "--propagation", "private", "bash", "-c", SETUP, "sandbox",
-         str(root), *argv],
-        env=full, stdin=subprocess.PIPE, stdout=stdout or subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True, start_new_session=True)
+def _finish(proc: subprocess.Popen, stdin: str, timeout: float) -> tuple[int | None, str]:
     try:
         out, _ = proc.communicate(stdin, timeout=timeout)
-        code = proc.returncode
+        return proc.returncode, out or ""
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid, signal.SIGKILL)
         out, _ = proc.communicate()
-        code = None
-    finally:
-        if proxy:
-            proxy.kill()
-            proxy.wait()
-            sock.unlink(missing_ok=True)
-    return code, out or "", time.monotonic() - started
+        return None, out or ""
+
+
+def run(root: Path, argv: list[str], *, env=None, timeout=600) -> tuple[int | None, str, float]:
+    """Run a command in the sandbox. Returns (exit code or None on timeout, output, seconds)."""
+    started = time.monotonic()
+    proc = subprocess.Popen([*UNSHARE, str(root), *argv], env={**BASE_ENV, **(env or {})},
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    code, out = _finish(proc, "", timeout)
+    return code, out, time.monotonic() - started
+
+
+def run_claude(root: Path, args: list[str], stdin: str, log: Path,
+               timeout: float) -> tuple[int | None, float]:
+    """Run Claude Code on /work/app with a clean environment and an empty home and config folder."""
+    home = root.parent / f"{root.name}-home"  # outside what the model's commands can see
+    home.mkdir(exist_ok=True)
+    env = {
+        **BASE_ENV, "HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude"),
+        **{k: os.environ[k] for k in ("HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS",
+                                      "SSL_CERT_FILE") if k in os.environ},
+        "IS_SANDBOX": "1",
+        "CLAUDE_CODE_SHELL_PREFIX": str(c.TOOLCHAIN / "boxed.sh"),
+        "CLAUDE_CODE_TMPDIR": "/work/tmp",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "DISABLE_AUTOUPDATER": "1",
+        # The workspace belongs to the sandbox user; let Claude Code's own git calls read it.
+        "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*",
+    }
+    enter = 'mkdir -p /work && mount --bind "$1" /work && shift && cd /work/app && umask 000 && exec "$@"'
+    started = time.monotonic()
+    with open(log, "w") as f:
+        proc = subprocess.Popen(
+            ["unshare", "--mount", "--pid", "--fork", "--kill-child", "--mount-proc",
+             "--propagation", "private", "bash", "-c", enter, "claude",
+             str(root), c.CLAUDE, *args, "--settings", json.dumps(SETTINGS)],
+            env=env, stdin=subprocess.PIPE, stdout=f, stderr=subprocess.STDOUT, text=True,
+            start_new_session=True)
+        code, _ = _finish(proc, stdin, timeout)
+    return code, time.monotonic() - started

@@ -31,7 +31,7 @@ def price(root: Path) -> tuple[float, dict]:
     when a turn was killed before reporting.
     """
     calls = {}
-    for log in (root / "home/.claude/projects").rglob("*.jsonl"):
+    for log in (root.parent / f"{root.name}-home/.claude/projects").rglob("*.jsonl"):
         for line in log.read_text().splitlines():
             try:
                 e = json.loads(line)
@@ -72,16 +72,13 @@ class Candidate:
     def say(self, kind: str, text: str) -> dict:
         """Send one message, wait for the candidate to stop, record what happened."""
         left = c.RUN_TIMEOUT - (time.monotonic() - self.started)
-        argv = [c.CLAUDE, "-p", "--output-format", "stream-json", "--verbose",
+        argv = ["-p", "--output-format", "stream-json", "--verbose",
                 "--model", self.model, "--effort", c.EFFORT, "--tools", c.TOOLS,
                 "--setting-sources", "project", "--strict-mcp-config",
-                "--dangerously-skip-permissions",
-                "--max-budget-usd", f"{max(self.budget - self.cost, 0.01):.4f}"]
+                "--max-budget-usd", f"{self.budget:.2f}"]  # compared with the whole conversation
         argv += ["--resume", self.session] if self.session else ["--session-id", str(uuid.uuid4())]
         log = self.root.parent / f"{self.root.name}.turn{len(self.turns) + 1}.jsonl"
-        with open(log, "w") as f:
-            code, _, secs = sandbox.run(self.root, argv, claude=True, stdin=text, stdout=f,
-                                        env={"IS_SANDBOX": "1"},
+        code, secs = sandbox.run_claude(self.root, argv, text, log,
                                         timeout=max(30, min(c.TURN_TIMEOUT, left)))
         events, noise = [], []
         for line in log.read_text().splitlines():
@@ -98,7 +95,10 @@ class Candidate:
         by_model = result.get("modelUsage") or {}
         # Claude Code's own list-price total includes everything; ours is a cross-check, and the
         # fallback when a turn was killed before it reported.
+        # The total covers the whole conversation, so take off what earlier messages cost.
         usd = result.get("total_cost_usd")
+        if usd is not None:
+            usd -= self.cost
         final = result.get("result") or ""
         said = re.findall(r"STATUS:\s*(NOT DONE|DONE)", final)
         if code is None:
@@ -110,7 +110,11 @@ class Candidate:
         else:
             state = "ok"
         turn = {
-            "message": kind, "exit_state": state, "exit_code": code, "seconds": round(secs, 1),
+            "message": kind, "exit_state": state,
+            "refused_tool_calls": [
+                {"tool": d.get("tool_name"), "input": str(d.get("tool_input"))[:300]}
+                for d in result.get("permission_denials") or []],
+            "exit_code": code, "seconds": round(secs, 1),
             "agent_steps": result.get("num_turns"),
             "cost_usd": usd if usd is not None else own_usd, "cost_usd_recomputed": own_usd,
             "tokens": tokens,
@@ -163,7 +167,8 @@ def drive(cand: Candidate, arm: dict, task: str, topup_usd: float | None) -> lis
 def run_one(arm_id: int, task: str, run_id: str, out: Path, topup_usd: float | None = None) -> dict:
     arm = c.ARMS[arm_id]
     root = c.WORK / run_id
-    shutil.rmtree(root, ignore_errors=True)
+    for old in (root, c.WORK / f"{run_id}-home"):
+        shutil.rmtree(old, ignore_errors=True)
     sandbox.make_run_folder(root)
     workspace.build(root / "app", arm["vibeops"])
     sandbox.give_to_candidate(root)
