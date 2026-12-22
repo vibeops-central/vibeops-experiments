@@ -125,3 +125,5 @@ The runner was started with `gradflo new` (gradflo `07b0e06`, `classification` t
 - The working notes in `prompts/common.md` now say that there is no PostgreSQL server and that checking on SQLite is enough. Two Haiku runs with a perfect score had answered `NOT DONE` and named PostgreSQL as what they could not check.
 - Time limits doubled to 40 minutes a message and 90 minutes in all, because the tasks are bigger. The spending limits are unchanged.
 - One hidden test may take at most 45 seconds, so that one endless request cannot cost a run its whole score.
+
+**2026-12-22, during the second trial: one hidden test corrected.** The first `bookmarks_v2` run (Sonnet) failed two hidden tests because it answered 403, not 404, when a user tried to manage a folder that is shared with them. The task's text supports both answers, so the tests now accept both, for every arm. That run was scored again (34 of 36 before, 36 of 36 after); its `run.json` keeps the old result under `scored_before`.

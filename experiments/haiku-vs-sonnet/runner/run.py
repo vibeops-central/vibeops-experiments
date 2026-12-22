@@ -2,6 +2,7 @@
 
     uv run python run.py trial                    the pre-registered trial (arms 1 and 2)
     uv run python run.py trial 002-trial-harder   its one repeat with harder tasks
+    uv run python run.py rescore NAME RUN_ID      after correcting a hidden test
     uv run python run.py one ARM TASK ID  a single run, for debugging the harness
 """
 import json
@@ -199,7 +200,14 @@ def run_one(arm_id: int, task: str, run_id: str, out: Path, topup_usd: float | N
         "vibeops_checks": checks, "harness_error": error, "turns": cand.turns,
     }
     save(rec, out, cand)
-    # Whatever happened, score what is in the workspace.
+    grade(rec, root, out)  # whatever happened, score what is in the workspace
+    save(rec, out, cand)
+    track.log(rec, out)
+    return rec
+
+
+def grade(rec: dict, root: Path, out: Path) -> None:
+    run_id, task = rec["run_id"], rec["task"]
     try:
         scoring = c.WORK / f"{run_id}-score"
         app = root / "app"
@@ -220,9 +228,17 @@ def run_one(arm_id: int, task: str, run_id: str, out: Path, topup_usd: float | N
         shutil.rmtree(scoring, ignore_errors=True)
     except Exception:
         rec["scoring_error"] = traceback.format_exc()[-2000:]
-    save(rec, out, cand)
-    track.log(rec, out)
-    return rec
+
+
+def rescore(name: str, run_id: str) -> None:
+    """Score a finished workspace again after a hidden test was corrected. Keeps the old result."""
+    path = c.RUNS / name / run_id / "run.json"
+    rec = json.loads(path.read_text())
+    rec.setdefault("scored_before", []).append(
+        {k: rec.get(k) for k in ("hidden_tests", "hidden_score", "bugs_planted", "bugs_caught")})
+    grade(rec, c.WORK / run_id, c.RUNS / name)
+    path.write_text(json.dumps(track.clean(rec), indent=1) + "\n")
+    print(f"{run_id}: hidden={rec['hidden_score']:.3f} bugs={rec['bugs_caught']}/{rec['bugs_planted']}")
 
 
 def save(rec: dict, out: Path, cand: Candidate) -> None:
@@ -306,6 +322,8 @@ if __name__ == "__main__":
     c.WORK.mkdir(parents=True, exist_ok=True)
     if sys.argv[1] == "trial":
         trial(sys.argv[2] if len(sys.argv) > 2 else "001-trial", 10.0)
+    elif sys.argv[1] == "rescore":
+        rescore(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "one":
         r = run_one(int(sys.argv[2]), sys.argv[3], sys.argv[4], Path("/srv/debug-runs"),
                     float(sys.argv[5]) if len(sys.argv) > 5 else None)

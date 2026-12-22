@@ -43,6 +43,11 @@ def same(a, b):
     return rest(a) == rest(b)
 
 
+def refused(user, method, path, **kw):
+    """Managing a folder one can only read: the text allows both answers."""
+    assert user(method, path, **kw).status_code in (403, 404)
+
+
 def tree(user):
     def shape(nodes):
         return [(n["name"], n["count"], n["total_count"], shape(n["children"])) for n in nodes]
@@ -270,8 +275,8 @@ def test_shared_bookmarks_are_read_only(ana, ben):
     patch(ben, other, 404, title="x")
     add(ben, "9", folder_id=f["id"], expect=422)
     folder(ben, "x", f, 422)
-    ben("DELETE", f"{F}/{f['id']}", 404)
-    share(ben, f, ben, 404)
+    refused(ben, "DELETE", f"{F}/{f['id']}")
+    refused(ben, "POST", f"{F}/{f['id']}/shares", json={"email": ana.email})
     drop(ana, b)
     ben("GET", f"{B}/{b['id']}", 404)
     patch(ben, b, 404, title="x")
@@ -303,7 +308,7 @@ def test_managing_shares(ana, ben, cat):
     folder(ana, "sub", f)
     assert ben("GET", f"{F}/shared", 200) == [
         {"id": z["id"], "name": "E", "owner_email": cat.email}, {"id": f["id"], "name": "f", "owner_email": ana.email}]
-    ben("DELETE", f"{F}/{f['id']}/shares/{ben.id}", 404)
+    refused(ben, "DELETE", f"{F}/{f['id']}/shares/{ben.id}")
     ana("DELETE", f"{F}/{f['id']}/shares/{cat.id}", 404)
     ana("DELETE", f"{F}/{f['id']}/shares/{ben.id}", 204)
     assert [x["name"] for x in ben("GET", f"{F}/shared", 200)] == ["E"]
