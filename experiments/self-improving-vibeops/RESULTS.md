@@ -4,7 +4,7 @@
 
 ## What is known
 
-**Claude Haiku with today's VibeOps rules builds 6 of 12 features that fully work, and says "done" on the other 6 as well.** All 12 passed their own tests. So the rules have room to improve, and the thing to fix is confidence in tests that miss what was asked.
+**Claude Haiku with today's VibeOps rules builds 6 of 12 features that fully work, and it said "done" on each of the 6 that don't.** All 12 passed their own tests. So the rules have room to improve, and the thing to fix is confidence in tests that miss what was asked.
 
 | Stage | Rules | Tasks | Runs | Fully working | Said done, not working | Hidden score | Cost per run | Minutes |
 |---|---|---|---|---|---|---|---|---|
