@@ -1,0 +1,4027 @@
+diff --git a/.claude/skills/migrations/SKILL.md b/.claude/skills/migrations/SKILL.md
+index bba815c..78563af 100644
+--- a/.claude/skills/migrations/SKILL.md
++++ b/.claude/skills/migrations/SKILL.md
+@@ -31,6 +31,8 @@ def run_migrations_online():
+ 
+ ## Known Gotchas
+ 
++- **SQLite drops tzinfo:** SQLite returns naive datetimes, and SQLAlchemy stores aware ones without their offset. Use `src/db/types.py::UTCDateTime` for every instant column so values are stored and read as UTC.
++- **Echoed request offsets:** pydantic `AwareDatetime` keeps the caller's offset, so a response can echo `+02:00`. Convert request and response datetimes to UTC in the schema (`RequestDateTime` / `ResponseDateTime` in `src/schemas/common.py`).
+ - **Alembic + async:** Default template is synchronous — always use the async setup.
+ - **autogenerate limitations:** Does not detect renamed columns (sees drop + add), CHECK constraints, RLS policies. Always review the diff.
+ - **Session scope:** The DB session dependency uses `yield` — do not close it manually inside services or it breaks the request lifecycle.
+diff --git a/AGENTS.md b/AGENTS.md
+index e551063..9d6cea0 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -204,3 +204,4 @@ Before declaring a task complete:
+ | 2026-03-22 | Fixed repo URLs (natulauchande → vibeops-central org)           | Claw           |
+ | 2026-03-22 | v0.2.0 — 7 gotchas validated (Experiment 001)                   | Claw           |
+ | 2026-03-22 | v0.3.0 — Modularised into core + Skills (Experiment 002)        | Claw           |
++| 2026-12-23 | v0.4.0 — Meeting rooms: bookings, series, closures, waitlist (Experiment 003). Gotchas: SQLite tzinfo, echoed request offsets | Claude |
+diff --git a/alembic/env.py b/alembic/env.py
+index c175cb7..3115713 100644
+--- a/alembic/env.py
++++ b/alembic/env.py
+@@ -9,7 +9,7 @@ from alembic import context
+ 
+ from src.core.config import settings
+ from src.db.base import Base
+-from src.models import user  # noqa: F401 — registers User model with metadata
++from src.models import booking, room, user  # noqa: F401 — registers models with metadata
+ 
+ config = context.config
+ config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+diff --git a/alembic/versions/0002_create_rooms_and_bookings.py b/alembic/versions/0002_create_rooms_and_bookings.py
+new file mode 100644
+index 0000000..7403e6e
+--- /dev/null
++++ b/alembic/versions/0002_create_rooms_and_bookings.py
+@@ -0,0 +1,146 @@
++"""create rooms, closures, bookings, series and waitlist tables
++
++Revision ID: 0002
++Revises: 0001
++Create Date: 2026-12-23
++
++"""
++
++from typing import Sequence, Union
++
++import sqlalchemy as sa
++
++from alembic import op
++
++revision: str = "0002"
++down_revision: Union[str, None] = "0001"
++branch_labels: Union[str, Sequence[str], None] = None
++depends_on: Union[str, Sequence[str], None] = None
++
++
++def upgrade() -> None:
++    op.create_table(
++        "rooms",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("name", sa.String(100), nullable=False),
++        sa.Column("name_key", sa.String(100), nullable=False),
++        sa.Column("timezone", sa.String(64), nullable=False),
++        sa.Column("opens_at", sa.Time(), nullable=False),
++        sa.Column("closes_at", sa.Time(), nullable=False),
++        sa.Column("open_days", sa.JSON(), nullable=False),
++        sa.Column("capacity", sa.Integer(), nullable=False),
++        sa.Column("owner_id", sa.Uuid(), nullable=False),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.ForeignKeyConstraint(["owner_id"], ["users.id"]),
++        sa.PrimaryKeyConstraint("id"),
++        sa.UniqueConstraint("name_key"),
++    )
++    op.create_index(op.f("ix_rooms_owner_id"), "rooms", ["owner_id"], unique=False)
++
++    op.create_table(
++        "room_closures",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("room_id", sa.Uuid(), nullable=False),
++        sa.Column("starts_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("ends_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("reason", sa.String(200), nullable=False),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.ForeignKeyConstraint(["room_id"], ["rooms.id"]),
++        sa.PrimaryKeyConstraint("id"),
++    )
++    op.create_index(
++        op.f("ix_room_closures_room_id"), "room_closures", ["room_id"], unique=False
++    )
++
++    op.create_table(
++        "booking_series",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("room_id", sa.Uuid(), nullable=False),
++        sa.Column("user_id", sa.Uuid(), nullable=False),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.ForeignKeyConstraint(["room_id"], ["rooms.id"]),
++        sa.ForeignKeyConstraint(["user_id"], ["users.id"]),
++        sa.PrimaryKeyConstraint("id"),
++    )
++    op.create_index(
++        op.f("ix_booking_series_room_id"), "booking_series", ["room_id"], unique=False
++    )
++    op.create_index(
++        op.f("ix_booking_series_user_id"), "booking_series", ["user_id"], unique=False
++    )
++
++    op.create_table(
++        "bookings",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("room_id", sa.Uuid(), nullable=False),
++        sa.Column("user_id", sa.Uuid(), nullable=False),
++        sa.Column("series_id", sa.Uuid(), nullable=True),
++        sa.Column("title", sa.String(200), nullable=False),
++        sa.Column("starts_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("ends_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("attendees", sa.Integer(), nullable=False),
++        sa.Column("status", sa.String(16), nullable=False),
++        sa.Column("cancel_reason", sa.String(16), nullable=True),
++        sa.Column("late_cancellation", sa.Boolean(), nullable=False),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.ForeignKeyConstraint(["room_id"], ["rooms.id"]),
++        sa.ForeignKeyConstraint(["user_id"], ["users.id"]),
++        sa.ForeignKeyConstraint(["series_id"], ["booking_series.id"]),
++        sa.PrimaryKeyConstraint("id"),
++    )
++    op.create_index(op.f("ix_bookings_room_id"), "bookings", ["room_id"], unique=False)
++    op.create_index(op.f("ix_bookings_user_id"), "bookings", ["user_id"], unique=False)
++    op.create_index(
++        op.f("ix_bookings_series_id"), "bookings", ["series_id"], unique=False
++    )
++    op.create_index(
++        op.f("ix_bookings_starts_at"), "bookings", ["starts_at"], unique=False
++    )
++
++    op.create_table(
++        "waitlist_entries",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("room_id", sa.Uuid(), nullable=False),
++        sa.Column("user_id", sa.Uuid(), nullable=False),
++        sa.Column("title", sa.String(200), nullable=False),
++        sa.Column("starts_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("ends_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("attendees", sa.Integer(), nullable=False),
++        sa.Column("status", sa.String(16), nullable=False),
++        sa.Column("booking_id", sa.Uuid(), nullable=True),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.ForeignKeyConstraint(["room_id"], ["rooms.id"]),
++        sa.ForeignKeyConstraint(["user_id"], ["users.id"]),
++        sa.ForeignKeyConstraint(["booking_id"], ["bookings.id"]),
++        sa.PrimaryKeyConstraint("id"),
++    )
++    op.create_index(
++        op.f("ix_waitlist_entries_room_id"),
++        "waitlist_entries",
++        ["room_id"],
++        unique=False,
++    )
++    op.create_index(
++        op.f("ix_waitlist_entries_user_id"),
++        "waitlist_entries",
++        ["user_id"],
++        unique=False,
++    )
++
++
++def downgrade() -> None:
++    op.drop_index(op.f("ix_waitlist_entries_user_id"), table_name="waitlist_entries")
++    op.drop_index(op.f("ix_waitlist_entries_room_id"), table_name="waitlist_entries")
++    op.drop_table("waitlist_entries")
++    op.drop_index(op.f("ix_bookings_starts_at"), table_name="bookings")
++    op.drop_index(op.f("ix_bookings_series_id"), table_name="bookings")
++    op.drop_index(op.f("ix_bookings_user_id"), table_name="bookings")
++    op.drop_index(op.f("ix_bookings_room_id"), table_name="bookings")
++    op.drop_table("bookings")
++    op.drop_index(op.f("ix_booking_series_user_id"), table_name="booking_series")
++    op.drop_index(op.f("ix_booking_series_room_id"), table_name="booking_series")
++    op.drop_table("booking_series")
++    op.drop_index(op.f("ix_room_closures_room_id"), table_name="room_closures")
++    op.drop_table("room_closures")
++    op.drop_index(op.f("ix_rooms_owner_id"), table_name="rooms")
++    op.drop_table("rooms")
+diff --git a/skills/migrations/SKILL.md b/skills/migrations/SKILL.md
+index bba815c..78563af 100644
+--- a/skills/migrations/SKILL.md
++++ b/skills/migrations/SKILL.md
+@@ -31,6 +31,8 @@ def run_migrations_online():
+ 
+ ## Known Gotchas
+ 
++- **SQLite drops tzinfo:** SQLite returns naive datetimes, and SQLAlchemy stores aware ones without their offset. Use `src/db/types.py::UTCDateTime` for every instant column so values are stored and read as UTC.
++- **Echoed request offsets:** pydantic `AwareDatetime` keeps the caller's offset, so a response can echo `+02:00`. Convert request and response datetimes to UTC in the schema (`RequestDateTime` / `ResponseDateTime` in `src/schemas/common.py`).
+ - **Alembic + async:** Default template is synchronous — always use the async setup.
+ - **autogenerate limitations:** Does not detect renamed columns (sees drop + add), CHECK constraints, RLS policies. Always review the diff.
+ - **Session scope:** The DB session dependency uses `yield` — do not close it manually inside services or it breaks the request lifecycle.
+diff --git a/specs/rooms.md b/specs/rooms.md
+new file mode 100644
+index 0000000..59502e7
+--- /dev/null
++++ b/specs/rooms.md
+@@ -0,0 +1,54 @@
++# Spec: Meeting room bookings
++
++Behaviour (business language): `tests/bdd/features/rooms.feature`.
++Full rule set: the feature request. This document records the technical design and
++the choices made where the request was silent.
++
++## Data model
++
++| Table | Purpose | Notes |
++|---|---|---|
++| `rooms` | Room definition | `name_key` = casefolded name, unique. `open_days` JSON list of weekday numbers. `opens_at` / `closes_at` as SQL `TIME`. `owner_id` → users. |
++| `room_closures` | Owner closures | Closures may overlap. Deleted (hard) when reopened. |
++| `booking_series` | Groups weekly bookings | One row per series. |
++| `bookings` | Bookings | `status` active/cancelled, `cancel_reason` user/closure, `series_id` nullable. |
++| `waitlist_entries` | Waiting list | `status` waiting/booked/left, `booking_id` set when booked. |
++
++All instants are stored as UTC through `src/db/types.py::UTCDateTime`, which also
++normalises the naive values SQLite returns.
++
++Migration: `alembic/versions/0002_create_rooms_and_bookings.py`. `alembic check` reports no drift.
++
++## Layers
++
++`router → service → repository → model`, as in AGENTS.md.
++
++- `services/scheduling.py`: pure functions (opening periods, DST conversion, time rules, free intervals, weekly series starts). No DB access.
++- `services/booking_policy.py`: conflict check, capacity, user limit (series count once).
++- `services/booking_service.py`, `room_service.py`, `waitlist_service.py`: mutations.
++- `services/waitlist_service.py::promote_waitlist`: run inside every mutation that frees time, before commit.
++
++## Concurrency
++
++- Every mutation holds `services/locks.py::booking_lock()` from its first read to its commit. The lock is per event loop.
++- The room row is read with `SELECT ... FOR UPDATE` in mutations. PostgreSQL honours this, and SQLite ignores it.
++- **Known limitation:** the user limit spans rooms. On PostgreSQL with several worker processes, two requests from the same user for different rooms can overshoot the limit, because the room row locks do not serialise them. Fixing this means locking the user row too, which needs a fixed lock order to avoid deadlocks between waitlist promotions. Not done.
++
++## Choices made where the request was silent
++
++1. Quarter-hour rule: checked on the room's local wall-clock time. It is identical to the UTC check for every current offset.
++2. A malformed UUID in a path is a 404, the same as an unknown id.
++3. Inactive users get 401 on the booking endpoints. `get_current_user` (existing, unchanged) does not check `is_active`, so a separate `get_bearer_user` dependency is used. (`HTTPBearer` itself returns 401 for a missing or wrong-scheme header on this FastAPI version; checked.)
++4. `PATCH /bookings/{id}` takes `scope` in the JSON body. `POST /bookings/{id}/cancel` takes it as a query parameter, as the request states.
++5. Cancelling an already-ended booking is allowed (the request does not forbid it). It frees no future time, and the waitlist check runs harmlessly.
++6. Freed time triggers the waitlist of that room only. A cancellation that lowers a user's count does not promote that user's entries in other rooms.
++7. A closure ending in the past is a 422. A closure that started in the past but ends in the future is accepted.
++8. Availability and free-room search exclude nothing for past times (as requested).
++9. Times in responses are always UTC (`ResponseDateTime`). Requests must carry an offset (`RequestDateTime`, which is also UTC-normalised).
++
++## Tests
++
++- `tests/unit/test_scheduling.py`: DST gap and overlap, overnight and 24-hour periods, time rules, free intervals.
++- `tests/integration/test_rooms_api.py`, `test_bookings_api.py`, `test_waitlist_api.py`: endpoint behaviour, including the simultaneous-request cases (which fail when the lock is removed).
++- `tests/bdd/test_rooms_bdd.py`: business scenarios.
++- Migrations: verified with `alembic upgrade head`, `alembic check`, and a downgrade/upgrade cycle. The full suite also passes against a database built by `alembic upgrade head`.
+diff --git a/src/api/dependencies.py b/src/api/dependencies.py
+index 278eb61..1e248e5 100644
+--- a/src/api/dependencies.py
++++ b/src/api/dependencies.py
+@@ -32,3 +32,41 @@ async def get_current_user(
+             detail="Authentication required",
+         )
+     return user
++
++
++optional_bearer_scheme = HTTPBearer(auto_error=False)
++
++
++async def get_bearer_user(
++    credentials: HTTPAuthorizationCredentials | None = Depends(optional_bearer_scheme),
++    session: AsyncSession = Depends(get_db),
++) -> User:
++    """Authenticated active user for the booking endpoints.
++
++    Any missing, invalid or expired token, and any inactive account, is a 401.
++    """
++    unauthorised = HTTPException(
++        status_code=status.HTTP_401_UNAUTHORIZED,
++        detail="Authentication required",
++        headers={"WWW-Authenticate": "Bearer"},
++    )
++    if credentials is None:
++        raise unauthorised
++    try:
++        user_id = uuid.UUID(decode_access_token(credentials.credentials))
++    except (JWTError, ValueError):
++        raise unauthorised
++    user = await UserRepository(session).get_by_id(user_id)
++    if user is None or not user.is_active:
++        raise unauthorised
++    return user
++
++
++def parse_id(value: str) -> uuid.UUID:
++    """Path ids that are not valid UUIDs cannot exist, so they are a 404."""
++    from src.core.booking_errors import NotFoundError
++
++    try:
++        return uuid.UUID(value)
++    except ValueError:
++        raise NotFoundError("Not found") from None
+diff --git a/src/api/v1/endpoints/bookings.py b/src/api/v1/endpoints/bookings.py
+new file mode 100644
+index 0000000..9ae3b5a
+--- /dev/null
++++ b/src/api/v1/endpoints/bookings.py
+@@ -0,0 +1,54 @@
++from typing import Literal
++
++from fastapi import APIRouter, Depends, Query
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.api.dependencies import get_bearer_user, parse_id
++from src.db.session import get_db
++from src.models.user import User
++from src.schemas.booking import BookingResponse, RescheduleRequest
++from src.services.booking_service import BookingService
++
++router = APIRouter(prefix="/bookings", tags=["bookings"])
++
++
++@router.get("", response_model=list[BookingResponse])
++async def list_my_bookings(
++    include_cancelled: bool = Query(False),
++    user: User = Depends(get_bearer_user),
++    session: AsyncSession = Depends(get_db),
++) -> list[BookingResponse]:
++    bookings = await BookingService(session).list_for_user(user.id, include_cancelled)
++    return [BookingResponse.from_booking(b) for b in bookings]
++
++
++@router.patch("/{booking_id}", response_model=BookingResponse)
++async def reschedule_booking(
++    booking_id: str,
++    body: RescheduleRequest,
++    user: User = Depends(get_bearer_user),
++    session: AsyncSession = Depends(get_db),
++) -> BookingResponse:
++    booking = await BookingService(session).reschedule(
++        booking_id=parse_id(booking_id),
++        user_id=user.id,
++        starts_at=body.starts_at,
++        ends_at=body.ends_at,
++        scope=body.scope,
++    )
++    return BookingResponse.from_booking(booking)
++
++
++@router.post("/{booking_id}/cancel", response_model=BookingResponse)
++async def cancel_booking(
++    booking_id: str,
++    scope: Literal["one", "following"] = Query("one"),
++    user: User = Depends(get_bearer_user),
++    session: AsyncSession = Depends(get_db),
++) -> BookingResponse:
++    booking = await BookingService(session).cancel(
++        booking_id=parse_id(booking_id),
++        user_id=user.id,
++        scope=scope,
++    )
++    return BookingResponse.from_booking(booking)
+diff --git a/src/api/v1/endpoints/closures.py b/src/api/v1/endpoints/closures.py
+new file mode 100644
+index 0000000..b43f4a7
+--- /dev/null
++++ b/src/api/v1/endpoints/closures.py
+@@ -0,0 +1,23 @@
++from fastapi import APIRouter, Depends, Response, status
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.api.dependencies import get_bearer_user, parse_id
++from src.db.session import get_db
++from src.models.user import User
++from src.services.room_service import RoomService
++
++router = APIRouter(prefix="/closures", tags=["closures"])
++
++
++@router.delete(
++    "/{closure_id}",
++    status_code=status.HTTP_204_NO_CONTENT,
++    response_model=None,
++)
++async def delete_closure(
++    closure_id: str,
++    user: User = Depends(get_bearer_user),
++    session: AsyncSession = Depends(get_db),
++) -> Response:
++    await RoomService(session).delete_closure(parse_id(closure_id), user.id)
++    return Response(status_code=status.HTTP_204_NO_CONTENT)
+diff --git a/src/api/v1/endpoints/rooms.py b/src/api/v1/endpoints/rooms.py
+new file mode 100644
+index 0000000..6257bc2
+--- /dev/null
++++ b/src/api/v1/endpoints/rooms.py
+@@ -0,0 +1,179 @@
++from datetime import date
++
++from fastapi import APIRouter, Depends, Query, status
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.api.dependencies import get_bearer_user, parse_id
++from src.db.session import get_db
++from src.models.user import User
++from src.schemas.availability import AvailabilityResponse, FreePeriod
++from src.schemas.booking import (
++    BookingRequest,
++    BookingResponse,
++    SeriesRequest,
++    SeriesResponse,
++)
++from src.schemas.closure import ClosureRequest, ClosureResponse
++from src.schemas.common import RequestDateTime
++from src.schemas.room import RoomCreateRequest, RoomResponse
++from src.schemas.waitlist import WaitlistResponse
++from src.services.booking_service import BookingService
++from src.services.room_service import RoomService
++from src.services.waitlist_service import WaitlistService
++
++router = APIRouter(prefix="/rooms", tags=["rooms"])
++
++
++@router.post("", response_model=RoomResponse, status_code=status.HTTP_201_CREATED)
++async def create_room(
++    body: RoomCreateRequest,
++    user: User = Depends(get_bearer_user),
++    session: AsyncSession = Depends(get_db),
++) -> RoomResponse:
++    room = await RoomService(session).create_room(
++        owner_id=user.id,
++        name=body.name,
++        timezone=body.timezone,
++        opens_at_value=body.opens_at,
++        closes_at_value=body.closes_at,
++        open_days=body.open_days if body.open_days is not None else list(range(7)),
++        capacity=body.capacity,
++    )
++    return RoomResponse.from_room(room)
++
++
++@router.get("", response_model=list[RoomResponse])
++async def list_rooms(
++    _user: User = Depends(get_bearer_user),
++    session: AsyncSession = Depends(get_db),
++) -> list[RoomResponse]:
++    rooms = await RoomService(session).list_rooms()
++    return [RoomResponse.from_room(room) for room in rooms]
++
++
++@router.get("/free", response_model=list[RoomResponse])
++async def find_free_rooms(
++    starts_at: RequestDateTime = Query(...),
++    ends_at: RequestDateTime = Query(...),
++    attendees: int = Query(..., ge=1),
++    _user: User = Depends(get_bearer_user),
++    session: AsyncSession = Depends(get_db),
++) -> list[RoomResponse]:
++    rooms = await RoomService(session).rooms_free_for(starts_at, ends_at, attendees)
++    return [RoomResponse.from_room(room) for room in rooms]
++
++
++@router.get("/{room_id}/availability", response_model=AvailabilityResponse)
++async def get_availability(
++    room_id: str,
++    on: date = Query(..., alias="date"),
++    _user: User = Depends(get_bearer_user),
++    session: AsyncSession = Depends(get_db),
++) -> AvailabilityResponse:
++    free = await RoomService(session).availability(parse_id(room_id), on)
++    return AvailabilityResponse(
++        room_id=parse_id(room_id),
++        date=on,
++        free=[FreePeriod(starts_at=s, ends_at=e) for s, e in free],
++    )
++
++
++@router.post(
++    "/{room_id}/bookings",
++    response_model=BookingResponse,
++    status_code=status.HTTP_201_CREATED,
++)
++async def create_booking(
++    room_id: str,
++    body: BookingRequest,
++    user: User = Depends(get_bearer_user),
++    session: AsyncSession = Depends(get_db),
++) -> BookingResponse:
++    booking = await BookingService(session).create(
++        room_id=parse_id(room_id),
++        user_id=user.id,
++        title=body.title,
++        starts_at=body.starts_at,
++        ends_at=body.ends_at,
++        attendees=body.attendees,
++    )
++    return BookingResponse.from_booking(booking)
++
++
++@router.post(
++    "/{room_id}/series",
++    response_model=SeriesResponse,
++    status_code=status.HTTP_201_CREATED,
++)
++async def create_series(
++    room_id: str,
++    body: SeriesRequest,
++    user: User = Depends(get_bearer_user),
++    session: AsyncSession = Depends(get_db),
++) -> SeriesResponse:
++    result = await BookingService(session).create_series(
++        room_id=parse_id(room_id),
++        user_id=user.id,
++        title=body.title,
++        starts_at=body.starts_at,
++        ends_at=body.ends_at,
++        attendees=body.attendees,
++        occurrences=body.occurrences,
++        on_conflict=body.on_conflict,
++    )
++    return SeriesResponse(
++        id=result.series.id,
++        room_id=result.series.room_id,
++        bookings=[BookingResponse.from_booking(b) for b in result.bookings],
++        skipped=result.skipped,
++    )
++
++
++@router.post(
++    "/{room_id}/waitlist",
++    response_model=WaitlistResponse,
++    status_code=status.HTTP_201_CREATED,
++)
++async def join_waitlist(
++    room_id: str,
++    body: BookingRequest,
++    user: User = Depends(get_bearer_user),
++    session: AsyncSession = Depends(get_db),
++) -> WaitlistResponse:
++    entry = await WaitlistService(session).join(
++        room_id=parse_id(room_id),
++        user_id=user.id,
++        title=body.title,
++        starts_at=body.starts_at,
++        ends_at=body.ends_at,
++        attendees=body.attendees,
++    )
++    return WaitlistResponse.from_entry(entry)
++
++
++@router.post(
++    "/{room_id}/closures",
++    response_model=ClosureResponse,
++    status_code=status.HTTP_201_CREATED,
++)
++async def create_closure(
++    room_id: str,
++    body: ClosureRequest,
++    user: User = Depends(get_bearer_user),
++    session: AsyncSession = Depends(get_db),
++) -> ClosureResponse:
++    result = await RoomService(session).create_closure(
++        room_id=parse_id(room_id),
++        user_id=user.id,
++        starts_at=body.starts_at,
++        ends_at=body.ends_at,
++        reason=body.reason,
++    )
++    return ClosureResponse(
++        id=result.closure.id,
++        room_id=result.closure.room_id,
++        starts_at=result.closure.starts_at,
++        ends_at=result.closure.ends_at,
++        reason=result.closure.reason,
++        cancelled_bookings=[b.id for b in result.cancelled_bookings],
++    )
+diff --git a/src/api/v1/endpoints/waitlist.py b/src/api/v1/endpoints/waitlist.py
+new file mode 100644
+index 0000000..4d6cd3d
+--- /dev/null
++++ b/src/api/v1/endpoints/waitlist.py
+@@ -0,0 +1,33 @@
++from fastapi import APIRouter, Depends, Response, status
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.api.dependencies import get_bearer_user, parse_id
++from src.db.session import get_db
++from src.models.user import User
++from src.schemas.waitlist import WaitlistResponse
++from src.services.waitlist_service import WaitlistService
++
++router = APIRouter(prefix="/waitlist", tags=["waitlist"])
++
++
++@router.get("", response_model=list[WaitlistResponse])
++async def list_my_waitlist(
++    user: User = Depends(get_bearer_user),
++    session: AsyncSession = Depends(get_db),
++) -> list[WaitlistResponse]:
++    entries = await WaitlistService(session).list_for_user(user.id)
++    return [WaitlistResponse.from_entry(e) for e in entries]
++
++
++@router.delete(
++    "/{entry_id}",
++    status_code=status.HTTP_204_NO_CONTENT,
++    response_model=None,
++)
++async def leave_waitlist(
++    entry_id: str,
++    user: User = Depends(get_bearer_user),
++    session: AsyncSession = Depends(get_db),
++) -> Response:
++    await WaitlistService(session).leave(parse_id(entry_id), user.id)
++    return Response(status_code=status.HTTP_204_NO_CONTENT)
+diff --git a/src/api/v1/router.py b/src/api/v1/router.py
+index 023df5c..32efb0e 100644
+--- a/src/api/v1/router.py
++++ b/src/api/v1/router.py
+@@ -1,6 +1,14 @@
+ from fastapi import APIRouter
+ 
+ from src.api.v1.endpoints.auth import router as auth_router
++from src.api.v1.endpoints.bookings import router as bookings_router
++from src.api.v1.endpoints.closures import router as closures_router
++from src.api.v1.endpoints.rooms import router as rooms_router
++from src.api.v1.endpoints.waitlist import router as waitlist_router
+ 
+ v1_router = APIRouter(prefix="/api/v1")
+ v1_router.include_router(auth_router)
++v1_router.include_router(rooms_router)
++v1_router.include_router(bookings_router)
++v1_router.include_router(closures_router)
++v1_router.include_router(waitlist_router)
+diff --git a/src/core/booking_errors.py b/src/core/booking_errors.py
+new file mode 100644
+index 0000000..c968721
+--- /dev/null
++++ b/src/core/booking_errors.py
+@@ -0,0 +1,32 @@
++from fastapi import Request
++from fastapi.responses import JSONResponse
++
++
++class BookingError(Exception):
++    """Base for booking-domain failures. Carries the HTTP status to return."""
++
++    status_code: int = 400
++
++    def __init__(self, detail: str) -> None:
++        super().__init__(detail)
++        self.detail = detail
++
++
++class NotFoundError(BookingError):
++    status_code = 404
++
++
++class ForbiddenError(BookingError):
++    status_code = 403
++
++
++class ConflictError(BookingError):
++    status_code = 409
++
++
++class RuleViolationError(BookingError):
++    status_code = 422
++
++
++async def booking_error_handler(request: Request, exc: BookingError) -> JSONResponse:
++    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+diff --git a/src/db/types.py b/src/db/types.py
+new file mode 100644
+index 0000000..952804f
+--- /dev/null
++++ b/src/db/types.py
+@@ -0,0 +1,35 @@
++from datetime import datetime, timezone
++
++from sqlalchemy import DateTime
++from sqlalchemy.engine import Dialect
++from sqlalchemy.types import TypeDecorator
++
++
++class UTCDateTime(TypeDecorator[datetime]):
++    """Timezone-aware datetime that is always handled as UTC.
++
++    SQLite drops tzinfo on storage and returns naive values, so naive values
++    read back are interpreted as UTC. Aware values are converted to UTC before
++    they reach the database.
++    """
++
++    impl = DateTime(timezone=True)
++    cache_ok = True
++
++    def process_bind_param(
++        self, value: datetime | None, dialect: Dialect
++    ) -> datetime | None:
++        if value is None:
++            return None
++        if value.tzinfo is None:
++            raise ValueError("UTCDateTime requires timezone-aware datetimes")
++        return value.astimezone(timezone.utc)
++
++    def process_result_value(
++        self, value: datetime | None, dialect: Dialect
++    ) -> datetime | None:
++        if value is None:
++            return None
++        if value.tzinfo is None:
++            return value.replace(tzinfo=timezone.utc)
++        return value.astimezone(timezone.utc)
+diff --git a/src/main.py b/src/main.py
+index a0f8d75..6fb2acd 100644
+--- a/src/main.py
++++ b/src/main.py
+@@ -5,6 +5,7 @@ from fastapi import FastAPI
+ from fastapi.middleware.cors import CORSMiddleware
+ 
+ from src.api.v1.router import v1_router
++from src.core.booking_errors import BookingError, booking_error_handler
+ from src.core.config import settings
+ from src.core.exceptions import (
+     EmailAlreadyRegisteredError,
+@@ -36,5 +37,6 @@ app.add_middleware(
+ app.add_exception_handler(EmailAlreadyRegisteredError, email_already_registered_handler)  # type: ignore[arg-type]
+ app.add_exception_handler(InvalidCredentialsError, invalid_credentials_handler)  # type: ignore[arg-type]
+ app.add_exception_handler(InactiveAccountError, inactive_account_handler)  # type: ignore[arg-type]
++app.add_exception_handler(BookingError, booking_error_handler)  # type: ignore[arg-type]
+ 
+ app.include_router(v1_router)
+diff --git a/src/models/booking.py b/src/models/booking.py
+new file mode 100644
+index 0000000..132aea4
+--- /dev/null
++++ b/src/models/booking.py
+@@ -0,0 +1,74 @@
++import uuid
++from datetime import datetime
++
++from sqlalchemy import Boolean, ForeignKey, Integer, String, Uuid
++from sqlalchemy.orm import Mapped, mapped_column
++
++from src.db.base import Base
++from src.db.types import UTCDateTime
++from src.services.clock import utcnow
++
++
++class BookingSeries(Base):
++    __tablename__ = "booking_series"
++
++    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
++    room_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("rooms.id"), nullable=False, index=True
++    )
++    user_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("users.id"), nullable=False, index=True
++    )
++    created_at: Mapped[datetime] = mapped_column(
++        UTCDateTime, nullable=False, default=utcnow
++    )
++
++
++class Booking(Base):
++    __tablename__ = "bookings"
++
++    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
++    room_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("rooms.id"), nullable=False, index=True
++    )
++    user_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("users.id"), nullable=False, index=True
++    )
++    series_id: Mapped[uuid.UUID | None] = mapped_column(
++        Uuid, ForeignKey("booking_series.id"), nullable=True, index=True
++    )
++    title: Mapped[str] = mapped_column(String(200), nullable=False)
++    starts_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, index=True)
++    ends_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
++    attendees: Mapped[int] = mapped_column(Integer, nullable=False)
++    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
++    cancel_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
++    late_cancellation: Mapped[bool] = mapped_column(
++        Boolean, nullable=False, default=False
++    )
++    created_at: Mapped[datetime] = mapped_column(
++        UTCDateTime, nullable=False, default=utcnow
++    )
++
++
++class WaitlistEntry(Base):
++    __tablename__ = "waitlist_entries"
++
++    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
++    room_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("rooms.id"), nullable=False, index=True
++    )
++    user_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("users.id"), nullable=False, index=True
++    )
++    title: Mapped[str] = mapped_column(String(200), nullable=False)
++    starts_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
++    ends_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
++    attendees: Mapped[int] = mapped_column(Integer, nullable=False)
++    status: Mapped[str] = mapped_column(String(16), nullable=False, default="waiting")
++    booking_id: Mapped[uuid.UUID | None] = mapped_column(
++        Uuid, ForeignKey("bookings.id"), nullable=True
++    )
++    created_at: Mapped[datetime] = mapped_column(
++        UTCDateTime, nullable=False, default=utcnow
++    )
+diff --git a/src/models/room.py b/src/models/room.py
+new file mode 100644
+index 0000000..eca48f0
+--- /dev/null
++++ b/src/models/room.py
+@@ -0,0 +1,44 @@
++import uuid
++from datetime import datetime, time
++
++from sqlalchemy import JSON, ForeignKey, Integer, String, Time, Uuid
++from sqlalchemy.orm import Mapped, mapped_column
++
++from src.db.base import Base
++from src.db.types import UTCDateTime
++from src.services.clock import utcnow
++
++
++class Room(Base):
++    __tablename__ = "rooms"
++
++    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
++    name: Mapped[str] = mapped_column(String(100), nullable=False)
++    # Casefolded copy of the name; unique so names are unique ignoring case.
++    name_key: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
++    timezone: Mapped[str] = mapped_column(String(64), nullable=False)
++    opens_at: Mapped[time] = mapped_column(Time, nullable=False)
++    closes_at: Mapped[time] = mapped_column(Time, nullable=False)
++    open_days: Mapped[list[int]] = mapped_column(JSON, nullable=False)
++    capacity: Mapped[int] = mapped_column(Integer, nullable=False)
++    owner_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("users.id"), nullable=False, index=True
++    )
++    created_at: Mapped[datetime] = mapped_column(
++        UTCDateTime, nullable=False, default=utcnow
++    )
++
++
++class RoomClosure(Base):
++    __tablename__ = "room_closures"
++
++    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
++    room_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("rooms.id"), nullable=False, index=True
++    )
++    starts_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
++    ends_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
++    reason: Mapped[str] = mapped_column(String(200), nullable=False)
++    created_at: Mapped[datetime] = mapped_column(
++        UTCDateTime, nullable=False, default=utcnow
++    )
+diff --git a/src/repositories/booking_repository.py b/src/repositories/booking_repository.py
+new file mode 100644
+index 0000000..02e3093
+--- /dev/null
++++ b/src/repositories/booking_repository.py
+@@ -0,0 +1,95 @@
++import uuid
++from collections.abc import Sequence
++from datetime import datetime
++
++from sqlalchemy import and_, select
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.models.booking import Booking, BookingSeries
++
++
++class BookingRepository:
++    def __init__(self, session: AsyncSession) -> None:
++        self._session = session
++
++    async def add(self, booking: Booking) -> Booking:
++        self._session.add(booking)
++        await self._session.flush()
++        return booking
++
++    async def add_series(self, series: BookingSeries) -> BookingSeries:
++        self._session.add(series)
++        await self._session.flush()
++        return series
++
++    async def get(self, booking_id: uuid.UUID) -> Booking | None:
++        result = await self._session.execute(
++            select(Booking).where(Booking.id == booking_id)
++        )
++        return result.scalar_one_or_none()
++
++    async def active_overlapping(
++        self,
++        room_id: uuid.UUID,
++        starts_at: datetime,
++        ends_at: datetime,
++        exclude_ids: Sequence[uuid.UUID] = (),
++    ) -> list[Booking]:
++        conditions = [
++            Booking.room_id == room_id,
++            Booking.status == "active",
++            Booking.starts_at < ends_at,
++            Booking.ends_at > starts_at,
++        ]
++        if exclude_ids:
++            conditions.append(Booking.id.not_in(list(exclude_ids)))
++        result = await self._session.execute(
++            select(Booking)
++            .where(and_(*conditions))
++            .order_by(Booking.starts_at, Booking.id)
++        )
++        return list(result.scalars().all())
++
++    async def upcoming_for_user(
++        self, user_id: uuid.UUID, now: datetime
++    ) -> list[Booking]:
++        """Active bookings of the user that have not ended yet."""
++        result = await self._session.execute(
++            select(Booking).where(
++                and_(
++                    Booking.user_id == user_id,
++                    Booking.status == "active",
++                    Booking.ends_at > now,
++                )
++            )
++        )
++        return list(result.scalars().all())
++
++    async def list_for_user(
++        self, user_id: uuid.UUID, include_cancelled: bool
++    ) -> list[Booking]:
++        conditions = [Booking.user_id == user_id]
++        if not include_cancelled:
++            conditions.append(Booking.status == "active")
++        result = await self._session.execute(
++            select(Booking)
++            .where(and_(*conditions))
++            .order_by(Booking.starts_at, Booking.id)
++        )
++        return list(result.scalars().all())
++
++    async def active_later_in_series(
++        self, series_id: uuid.UUID, after: datetime
++    ) -> list[Booking]:
++        result = await self._session.execute(
++            select(Booking)
++            .where(
++                and_(
++                    Booking.series_id == series_id,
++                    Booking.status == "active",
++                    Booking.starts_at > after,
++                )
++            )
++            .order_by(Booking.starts_at, Booking.id)
++        )
++        return list(result.scalars().all())
+diff --git a/src/repositories/room_repository.py b/src/repositories/room_repository.py
+new file mode 100644
+index 0000000..8fce49e
+--- /dev/null
++++ b/src/repositories/room_repository.py
+@@ -0,0 +1,77 @@
++import uuid
++from datetime import datetime
++
++from sqlalchemy import and_, select
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.models.room import Room, RoomClosure
++
++
++class RoomRepository:
++    def __init__(self, session: AsyncSession) -> None:
++        self._session = session
++
++    async def add(self, room: Room) -> Room:
++        self._session.add(room)
++        await self._session.flush()
++        return room
++
++    async def get(self, room_id: uuid.UUID) -> Room | None:
++        result = await self._session.execute(select(Room).where(Room.id == room_id))
++        return result.scalar_one_or_none()
++
++    async def get_for_update(self, room_id: uuid.UUID) -> Room | None:
++        """Row lock on the room (PostgreSQL). Ignored by SQLite."""
++        result = await self._session.execute(
++            select(Room).where(Room.id == room_id).with_for_update()
++        )
++        return result.scalar_one_or_none()
++
++    async def list_all(self) -> list[Room]:
++        result = await self._session.execute(
++            select(Room).order_by(Room.name_key, Room.id)
++        )
++        return list(result.scalars().all())
++
++    async def list_by_capacity(self) -> list[Room]:
++        result = await self._session.execute(
++            select(Room).order_by(Room.capacity, Room.name_key, Room.id)
++        )
++        return list(result.scalars().all())
++
++    async def get_by_name_key(self, name_key: str) -> Room | None:
++        result = await self._session.execute(
++            select(Room).where(Room.name_key == name_key)
++        )
++        return result.scalar_one_or_none()
++
++    async def add_closure(self, closure: RoomClosure) -> RoomClosure:
++        self._session.add(closure)
++        await self._session.flush()
++        return closure
++
++    async def get_closure(self, closure_id: uuid.UUID) -> RoomClosure | None:
++        result = await self._session.execute(
++            select(RoomClosure).where(RoomClosure.id == closure_id)
++        )
++        return result.scalar_one_or_none()
++
++    async def delete_closure(self, closure: RoomClosure) -> None:
++        await self._session.delete(closure)
++        await self._session.flush()
++
++    async def closures_overlapping(
++        self, room_id: uuid.UUID, starts_at: datetime, ends_at: datetime
++    ) -> list[RoomClosure]:
++        result = await self._session.execute(
++            select(RoomClosure)
++            .where(
++                and_(
++                    RoomClosure.room_id == room_id,
++                    RoomClosure.starts_at < ends_at,
++                    RoomClosure.ends_at > starts_at,
++                )
++            )
++            .order_by(RoomClosure.starts_at, RoomClosure.id)
++        )
++        return list(result.scalars().all())
+diff --git a/src/repositories/waitlist_repository.py b/src/repositories/waitlist_repository.py
+new file mode 100644
+index 0000000..8c1994b
+--- /dev/null
++++ b/src/repositories/waitlist_repository.py
+@@ -0,0 +1,63 @@
++import uuid
++from datetime import datetime
++
++from sqlalchemy import and_, select
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.models.booking import WaitlistEntry
++
++
++class WaitlistRepository:
++    def __init__(self, session: AsyncSession) -> None:
++        self._session = session
++
++    async def add(self, entry: WaitlistEntry) -> WaitlistEntry:
++        self._session.add(entry)
++        await self._session.flush()
++        return entry
++
++    async def get(self, entry_id: uuid.UUID) -> WaitlistEntry | None:
++        result = await self._session.execute(
++            select(WaitlistEntry).where(WaitlistEntry.id == entry_id)
++        )
++        return result.scalar_one_or_none()
++
++    async def list_for_user(self, user_id: uuid.UUID) -> list[WaitlistEntry]:
++        result = await self._session.execute(
++            select(WaitlistEntry)
++            .where(WaitlistEntry.user_id == user_id)
++            .order_by(WaitlistEntry.created_at, WaitlistEntry.id)
++        )
++        return list(result.scalars().all())
++
++    async def waiting_for_room(self, room_id: uuid.UUID) -> list[WaitlistEntry]:
++        result = await self._session.execute(
++            select(WaitlistEntry)
++            .where(
++                and_(
++                    WaitlistEntry.room_id == room_id, WaitlistEntry.status == "waiting"
++                )
++            )
++            .order_by(WaitlistEntry.created_at, WaitlistEntry.id)
++        )
++        return list(result.scalars().all())
++
++    async def has_waiting_overlap(
++        self,
++        room_id: uuid.UUID,
++        user_id: uuid.UUID,
++        starts_at: datetime,
++        ends_at: datetime,
++    ) -> bool:
++        result = await self._session.execute(
++            select(WaitlistEntry.id).where(
++                and_(
++                    WaitlistEntry.room_id == room_id,
++                    WaitlistEntry.user_id == user_id,
++                    WaitlistEntry.status == "waiting",
++                    WaitlistEntry.starts_at < ends_at,
++                    WaitlistEntry.ends_at > starts_at,
++                )
++            )
++        )
++        return result.first() is not None
+diff --git a/src/schemas/availability.py b/src/schemas/availability.py
+new file mode 100644
+index 0000000..4e5d3f1
+--- /dev/null
++++ b/src/schemas/availability.py
+@@ -0,0 +1,17 @@
++import uuid
++from datetime import date
++
++from pydantic import BaseModel
++
++from src.schemas.common import ResponseDateTime
++
++
++class FreePeriod(BaseModel):
++    starts_at: ResponseDateTime
++    ends_at: ResponseDateTime
++
++
++class AvailabilityResponse(BaseModel):
++    room_id: uuid.UUID
++    date: date
++    free: list[FreePeriod]
+diff --git a/src/schemas/booking.py b/src/schemas/booking.py
+new file mode 100644
+index 0000000..a7a69e3
+--- /dev/null
++++ b/src/schemas/booking.py
+@@ -0,0 +1,77 @@
++import uuid
++from typing import Annotated, Literal
++
++from pydantic import (
++    BaseModel,
++    Field,
++    StringConstraints,
++    model_validator,
++)
++
++from src.models.booking import Booking
++from src.schemas.common import RequestDateTime, ResponseDateTime
++
++Title = Annotated[
++    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
++]
++
++
++class BookingRequest(BaseModel):
++    title: Title
++    starts_at: RequestDateTime
++    ends_at: RequestDateTime
++    attendees: int = Field(ge=1)
++
++
++class SeriesRequest(BookingRequest):
++    occurrences: int = Field(ge=2, le=26)
++    on_conflict: Literal["fail", "skip"] = "fail"
++
++
++class RescheduleRequest(BaseModel):
++    starts_at: RequestDateTime | None = None
++    ends_at: RequestDateTime | None = None
++    scope: Literal["one", "following"] = "one"
++
++    @model_validator(mode="after")
++    def at_least_one_time(self) -> "RescheduleRequest":
++        if self.starts_at is None and self.ends_at is None:
++            raise ValueError("Send starts_at, ends_at or both")
++        return self
++
++
++class BookingResponse(BaseModel):
++    id: uuid.UUID
++    room_id: uuid.UUID
++    user_id: uuid.UUID
++    series_id: uuid.UUID | None
++    title: str
++    starts_at: ResponseDateTime
++    ends_at: ResponseDateTime
++    attendees: int
++    status: Literal["active", "cancelled"]
++    cancel_reason: Literal["user", "closure"] | None
++    late_cancellation: bool
++
++    @classmethod
++    def from_booking(cls, booking: Booking) -> "BookingResponse":
++        return cls(
++            id=booking.id,
++            room_id=booking.room_id,
++            user_id=booking.user_id,
++            series_id=booking.series_id,
++            title=booking.title,
++            starts_at=booking.starts_at,
++            ends_at=booking.ends_at,
++            attendees=booking.attendees,
++            status=booking.status,
++            cancel_reason=booking.cancel_reason,
++            late_cancellation=booking.late_cancellation,
++        )
++
++
++class SeriesResponse(BaseModel):
++    id: uuid.UUID
++    room_id: uuid.UUID
++    bookings: list[BookingResponse]
++    skipped: list[ResponseDateTime]
+diff --git a/src/schemas/closure.py b/src/schemas/closure.py
+new file mode 100644
+index 0000000..b60fa42
+--- /dev/null
++++ b/src/schemas/closure.py
+@@ -0,0 +1,25 @@
++import uuid
++from typing import Annotated
++
++from pydantic import BaseModel, StringConstraints
++
++from src.schemas.common import RequestDateTime, ResponseDateTime
++
++Reason = Annotated[
++    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
++]
++
++
++class ClosureRequest(BaseModel):
++    starts_at: RequestDateTime
++    ends_at: RequestDateTime
++    reason: Reason
++
++
++class ClosureResponse(BaseModel):
++    id: uuid.UUID
++    room_id: uuid.UUID
++    starts_at: ResponseDateTime
++    ends_at: ResponseDateTime
++    reason: str
++    cancelled_bookings: list[uuid.UUID]
+diff --git a/src/schemas/common.py b/src/schemas/common.py
+new file mode 100644
+index 0000000..3eeabf8
+--- /dev/null
++++ b/src/schemas/common.py
+@@ -0,0 +1,14 @@
++from datetime import UTC, datetime
++from typing import Annotated
++
++from pydantic import AfterValidator, AwareDatetime
++
++
++def _to_utc(value: datetime) -> datetime:
++    return value.astimezone(UTC)
++
++
++# Request date-times: must carry an offset (naive is a 422), and are used as UTC.
++RequestDateTime = Annotated[AwareDatetime, AfterValidator(_to_utc)]
++# Response date-times: always UTC.
++ResponseDateTime = Annotated[datetime, AfterValidator(_to_utc)]
+diff --git a/src/schemas/room.py b/src/schemas/room.py
+new file mode 100644
+index 0000000..ed427a3
+--- /dev/null
++++ b/src/schemas/room.py
+@@ -0,0 +1,69 @@
++import uuid
++from typing import Annotated
++from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
++
++from pydantic import BaseModel, Field, StringConstraints, field_validator
++
++from src.models.room import Room
++
++Name = Annotated[
++    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)
++]
++TimeOfDay = Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
++
++
++class RoomCreateRequest(BaseModel):
++    name: Name
++    timezone: str
++    opens_at: TimeOfDay
++    closes_at: TimeOfDay
++    open_days: list[int] | None = None
++    capacity: int = Field(ge=1)
++
++    @field_validator("timezone")
++    @classmethod
++    def validate_timezone(cls, value: str) -> str:
++        try:
++            ZoneInfo(value)
++        except (ZoneInfoNotFoundError, ValueError):
++            raise ValueError("timezone must be an IANA time zone name") from None
++        return value
++
++    @field_validator("open_days")
++    @classmethod
++    def validate_open_days(cls, value: list[int] | None) -> list[int] | None:
++        if value is None:
++            return None
++        if not value:
++            raise ValueError("open_days must not be empty")
++        if len(set(value)) != len(value):
++            raise ValueError("open_days must not repeat a weekday")
++        if any(day < 0 or day > 6 for day in value):
++            raise ValueError(
++                "open_days must be weekday numbers from 0 (Monday) to 6 (Sunday)"
++            )
++        return value
++
++
++class RoomResponse(BaseModel):
++    id: uuid.UUID
++    name: str
++    timezone: str
++    opens_at: str
++    closes_at: str
++    open_days: list[int]
++    capacity: int
++    owner_id: uuid.UUID
++
++    @classmethod
++    def from_room(cls, room: Room) -> "RoomResponse":
++        return cls(
++            id=room.id,
++            name=room.name,
++            timezone=room.timezone,
++            opens_at=room.opens_at.strftime("%H:%M"),
++            closes_at=room.closes_at.strftime("%H:%M"),
++            open_days=sorted(room.open_days),
++            capacity=room.capacity,
++            owner_id=room.owner_id,
++        )
+diff --git a/src/schemas/waitlist.py b/src/schemas/waitlist.py
+new file mode 100644
+index 0000000..5317b49
+--- /dev/null
++++ b/src/schemas/waitlist.py
+@@ -0,0 +1,33 @@
++import uuid
++from typing import Literal
++
++from pydantic import BaseModel
++
++from src.models.booking import WaitlistEntry
++from src.schemas.common import ResponseDateTime
++
++
++class WaitlistResponse(BaseModel):
++    id: uuid.UUID
++    room_id: uuid.UUID
++    user_id: uuid.UUID
++    title: str
++    starts_at: ResponseDateTime
++    ends_at: ResponseDateTime
++    attendees: int
++    status: Literal["waiting", "booked", "left"]
++    booking_id: uuid.UUID | None
++
++    @classmethod
++    def from_entry(cls, entry: WaitlistEntry) -> "WaitlistResponse":
++        return cls(
++            id=entry.id,
++            room_id=entry.room_id,
++            user_id=entry.user_id,
++            title=entry.title,
++            starts_at=entry.starts_at,
++            ends_at=entry.ends_at,
++            attendees=entry.attendees,
++            status=entry.status,
++            booking_id=entry.booking_id,
++        )
+diff --git a/src/services/booking_policy.py b/src/services/booking_policy.py
+new file mode 100644
+index 0000000..13533c9
+--- /dev/null
++++ b/src/services/booking_policy.py
+@@ -0,0 +1,74 @@
++"""Shared checks for creating bookings: capacity, conflicts and the user limit.
++
++Used by direct booking requests, series, and waitlist promotion, so all of
++them apply the same rules.
++"""
++
++import uuid
++from datetime import datetime
++from typing import Sequence
++from zoneinfo import ZoneInfo
++
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.core.booking_errors import ConflictError, RuleViolationError
++from src.models.room import Room
++from src.repositories.booking_repository import BookingRepository
++from src.repositories.room_repository import RoomRepository
++from src.services.scheduling import Schedule
++
++MAX_UPCOMING_GROUPS = 3
++
++
++def schedule_for(room: Room) -> Schedule:
++    return Schedule(
++        tz=ZoneInfo(room.timezone),
++        opens_at=room.opens_at,
++        closes_at=room.closes_at,
++        open_days=frozenset(room.open_days),
++    )
++
++
++def check_capacity(room: Room, attendees: int) -> None:
++    if attendees < 1 or attendees > room.capacity:
++        raise RuleViolationError("Attendees must be between 1 and the room capacity")
++
++
++class BookingPolicy:
++    def __init__(self, session: AsyncSession) -> None:
++        self._bookings = BookingRepository(session)
++        self._rooms = RoomRepository(session)
++
++    async def has_conflict(
++        self,
++        room_id: uuid.UUID,
++        starts_at: datetime,
++        ends_at: datetime,
++        exclude_ids: Sequence[uuid.UUID] = (),
++    ) -> bool:
++        if await self._bookings.active_overlapping(
++            room_id, starts_at, ends_at, exclude_ids
++        ):
++            return True
++        return bool(await self._rooms.closures_overlapping(room_id, starts_at, ends_at))
++
++    async def check_free(
++        self,
++        room_id: uuid.UUID,
++        starts_at: datetime,
++        ends_at: datetime,
++        exclude_ids: Sequence[uuid.UUID] = (),
++    ) -> None:
++        if await self.has_conflict(room_id, starts_at, ends_at, exclude_ids):
++            raise ConflictError("The room is already booked or closed at this time")
++
++    async def upcoming_groups(self, user_id: uuid.UUID, now: datetime) -> int:
++        """Upcoming bookings, with all bookings of one series counted once."""
++        bookings = await self._bookings.upcoming_for_user(user_id, now)
++        return len({b.series_id or b.id for b in bookings})
++
++    async def check_limit(
++        self, user_id: uuid.UUID, now: datetime, adding: int = 1
++    ) -> None:
++        if await self.upcoming_groups(user_id, now) + adding > MAX_UPCOMING_GROUPS:
++            raise ConflictError("You can have at most 3 upcoming bookings")
+diff --git a/src/services/booking_service.py b/src/services/booking_service.py
+new file mode 100644
+index 0000000..d94d344
+--- /dev/null
++++ b/src/services/booking_service.py
+@@ -0,0 +1,243 @@
++import uuid
++from dataclasses import dataclass
++from datetime import datetime, timedelta
++from typing import Literal
++
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.core.booking_errors import (
++    ConflictError,
++    ForbiddenError,
++    NotFoundError,
++)
++from src.models.booking import Booking, BookingSeries
++from src.models.room import Room
++from src.repositories.booking_repository import BookingRepository
++from src.repositories.room_repository import RoomRepository
++from src.services.booking_policy import BookingPolicy, check_capacity, schedule_for
++from src.services.clock import utcnow
++from src.services.locks import booking_lock
++from src.services.scheduling import (
++    check_booking_times,
++    local_to_utc,
++    overlaps,
++    series_start,
++    utc_to_local,
++)
++from src.services.waitlist_service import promote_waitlist
++
++LATE_CANCELLATION_WINDOW = timedelta(hours=24)
++
++
++@dataclass(frozen=True)
++class SeriesResult:
++    series: BookingSeries
++    bookings: list[Booking]
++    skipped: list[datetime]
++
++
++class BookingService:
++    def __init__(self, session: AsyncSession) -> None:
++        self._session = session
++        self._rooms = RoomRepository(session)
++        self._bookings = BookingRepository(session)
++        self._policy = BookingPolicy(session)
++
++    async def _room_or_404(self, room_id: uuid.UUID) -> Room:
++        room = await self._rooms.get_for_update(room_id)
++        if room is None:
++            raise NotFoundError("Room not found")
++        return room
++
++    async def _booking_or_404(self, booking_id: uuid.UUID) -> Booking:
++        booking = await self._bookings.get(booking_id)
++        if booking is None:
++            raise NotFoundError("Booking not found")
++        return booking
++
++    async def create(
++        self,
++        room_id: uuid.UUID,
++        user_id: uuid.UUID,
++        title: str,
++        starts_at: datetime,
++        ends_at: datetime,
++        attendees: int,
++    ) -> Booking:
++        async with booking_lock():
++            room = await self._room_or_404(room_id)
++            now = utcnow()
++            check_capacity(room, attendees)
++            check_booking_times(schedule_for(room), starts_at, ends_at, now)
++            await self._policy.check_limit(user_id, now)
++            await self._policy.check_free(room.id, starts_at, ends_at)
++            booking = await self._bookings.add(
++                Booking(
++                    room_id=room.id,
++                    user_id=user_id,
++                    series_id=None,
++                    title=title,
++                    starts_at=starts_at,
++                    ends_at=ends_at,
++                    attendees=attendees,
++                    status="active",
++                    cancel_reason=None,
++                    late_cancellation=False,
++                )
++            )
++            await self._session.commit()
++            return booking
++
++    async def create_series(
++        self,
++        room_id: uuid.UUID,
++        user_id: uuid.UUID,
++        title: str,
++        starts_at: datetime,
++        ends_at: datetime,
++        attendees: int,
++        occurrences: int,
++        on_conflict: Literal["fail", "skip"],
++    ) -> SeriesResult:
++        async with booking_lock():
++            room = await self._room_or_404(room_id)
++            now = utcnow()
++            schedule = schedule_for(room)
++            check_capacity(room, attendees)
++            duration = ends_at - starts_at
++            starts = [series_start(schedule, starts_at, i) for i in range(occurrences)]
++            for start in starts:
++                check_booking_times(schedule, start, start + duration, now)
++            await self._policy.check_limit(user_id, now, adding=1)
++
++            conflicting: list[datetime] = []
++            for start in starts:
++                if await self._policy.has_conflict(room.id, start, start + duration):
++                    conflicting.append(start)
++            if conflicting and on_conflict == "fail":
++                raise ConflictError(
++                    "One or more occurrences conflict with existing bookings"
++                )
++            to_book = [s for s in starts if s not in conflicting]
++            if not to_book:
++                raise ConflictError("Every occurrence conflicts with existing bookings")
++
++            series = await self._bookings.add_series(
++                BookingSeries(room_id=room.id, user_id=user_id)
++            )
++            bookings = [
++                await self._bookings.add(
++                    Booking(
++                        room_id=room.id,
++                        user_id=user_id,
++                        series_id=series.id,
++                        title=title,
++                        starts_at=start,
++                        ends_at=start + duration,
++                        attendees=attendees,
++                        status="active",
++                        cancel_reason=None,
++                        late_cancellation=False,
++                    )
++                )
++                for start in to_book
++            ]
++            await self._session.commit()
++            return SeriesResult(series=series, bookings=bookings, skipped=conflicting)
++
++    async def reschedule(
++        self,
++        booking_id: uuid.UUID,
++        user_id: uuid.UUID,
++        starts_at: datetime | None,
++        ends_at: datetime | None,
++        scope: Literal["one", "following"],
++    ) -> Booking:
++        async with booking_lock():
++            booking = await self._booking_or_404(booking_id)
++            room = await self._room_or_404(booking.room_id)
++            if booking.user_id != user_id:
++                raise ForbiddenError("You can only change your own bookings")
++            if booking.status != "active":
++                raise ConflictError("A cancelled booking cannot be changed")
++            now = utcnow()
++            schedule = schedule_for(room)
++            old_start, old_end = booking.starts_at, booking.ends_at
++            if starts_at is not None and ends_at is not None:
++                new_start, new_end = starts_at, ends_at
++            elif starts_at is not None:
++                new_start, new_end = starts_at, starts_at + (old_end - old_start)
++            else:
++                assert ends_at is not None  # guaranteed by the request schema
++                new_start, new_end = old_start, ends_at
++
++            moving: list[tuple[Booking, datetime, datetime]] = [
++                (booking, new_start, new_end)
++            ]
++            if scope == "following" and booking.series_id is not None:
++                # Same naive wall-clock shift for every later booking of the series.
++                shift = utc_to_local(new_start, schedule.tz) - utc_to_local(
++                    old_start, schedule.tz
++                )
++                length = new_end - new_start
++                for later in await self._bookings.active_later_in_series(
++                    booking.series_id, old_start
++                ):
++                    local = utc_to_local(later.starts_at, schedule.tz) + shift
++                    later_start = local_to_utc(local, schedule.tz)
++                    moving.append((later, later_start, later_start + length))
++
++            for item, start, end in moving:
++                check_booking_times(schedule, start, end, now)
++            moving_ids = [item.id for item, _, _ in moving]
++            for item, start, end in moving:
++                await self._policy.check_free(
++                    room.id, start, end, exclude_ids=moving_ids
++                )
++            for i, (_, s1, e1) in enumerate(moving):
++                for _, s2, e2 in moving[i + 1 :]:
++                    if overlaps(s1, e1, s2, e2):
++                        raise ConflictError("Moved bookings would overlap each other")
++
++            for item, start, end in moving:
++                item.starts_at = start
++                item.ends_at = end
++            await self._session.flush()
++            await promote_waitlist(self._session, room.id, now)
++            await self._session.commit()
++            return booking
++
++    async def cancel(
++        self,
++        booking_id: uuid.UUID,
++        user_id: uuid.UUID,
++        scope: Literal["one", "following"],
++    ) -> Booking:
++        async with booking_lock():
++            booking = await self._booking_or_404(booking_id)
++            room = await self._room_or_404(booking.room_id)
++            if booking.user_id != user_id:
++                raise ForbiddenError("You can only cancel your own bookings")
++            if booking.status != "active":
++                raise ConflictError("The booking is already cancelled")
++            now = utcnow()
++            targets = [booking]
++            if scope == "following" and booking.series_id is not None:
++                targets += await self._bookings.active_later_in_series(
++                    booking.series_id, booking.starts_at
++                )
++            for target in targets:
++                target.status = "cancelled"
++                target.cancel_reason = "user"
++                target.late_cancellation = (
++                    target.starts_at - now < LATE_CANCELLATION_WINDOW
++                )
++            await self._session.flush()
++            await promote_waitlist(self._session, room.id, now)
++            await self._session.commit()
++            return booking
++
++    async def list_for_user(
++        self, user_id: uuid.UUID, include_cancelled: bool
++    ) -> list[Booking]:
++        return await self._bookings.list_for_user(user_id, include_cancelled)
+diff --git a/src/services/clock.py b/src/services/clock.py
+new file mode 100644
+index 0000000..82f940d
+--- /dev/null
++++ b/src/services/clock.py
+@@ -0,0 +1,6 @@
++from datetime import datetime, timezone
++
++
++def utcnow() -> datetime:
++    """Single source of 'now' for the booking rules (aware, UTC)."""
++    return datetime.now(timezone.utc)
+diff --git a/src/services/locks.py b/src/services/locks.py
+new file mode 100644
+index 0000000..8ac5b62
+--- /dev/null
++++ b/src/services/locks.py
+@@ -0,0 +1,27 @@
++"""Serialises every mutation of the booking rules within one process.
++
++Conflict and limit checks are read-then-write, so two requests running at the
++same time could both pass them. Each mutation holds this lock from its first
++read until its commit. The lock is kept per event loop because asyncio locks
++are bound to the loop they are first used on.
++
++Across processes, the room row is also locked with SELECT ... FOR UPDATE
++(PostgreSQL). SQLite ignores that clause, so the in-process lock is what keeps
++SQLite correct.
++"""
++
++import asyncio
++import weakref
++
++_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = (
++    weakref.WeakKeyDictionary()
++)
++
++
++def booking_lock() -> asyncio.Lock:
++    loop = asyncio.get_running_loop()
++    lock = _locks.get(loop)
++    if lock is None:
++        lock = asyncio.Lock()
++        _locks[loop] = lock
++    return lock
+diff --git a/src/services/room_service.py b/src/services/room_service.py
+new file mode 100644
+index 0000000..8dbec8f
+--- /dev/null
++++ b/src/services/room_service.py
+@@ -0,0 +1,175 @@
++import uuid
++from dataclasses import dataclass
++from datetime import date, datetime, time
++
++from sqlalchemy.exc import IntegrityError
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.core.booking_errors import (
++    ConflictError,
++    ForbiddenError,
++    NotFoundError,
++    RuleViolationError,
++)
++from src.models.booking import Booking
++from src.models.room import Room, RoomClosure
++from src.repositories.booking_repository import BookingRepository
++from src.repositories.room_repository import RoomRepository
++from src.services.booking_policy import BookingPolicy, check_capacity, schedule_for
++from src.services.clock import utcnow
++from src.services.locks import booking_lock
++from src.services.scheduling import (
++    Period,
++    check_booking_times,
++    free_intervals,
++)
++from src.services.waitlist_service import promote_waitlist
++
++
++@dataclass(frozen=True)
++class ClosureResult:
++    closure: RoomClosure
++    cancelled_bookings: list[Booking]
++
++
++class RoomService:
++    def __init__(self, session: AsyncSession) -> None:
++        self._session = session
++        self._rooms = RoomRepository(session)
++        self._bookings = BookingRepository(session)
++        self._policy = BookingPolicy(session)
++
++    async def create_room(
++        self,
++        owner_id: uuid.UUID,
++        name: str,
++        timezone: str,
++        opens_at_value: str,
++        closes_at_value: str,
++        open_days: list[int],
++        capacity: int,
++    ) -> Room:
++        name_key = name.casefold()
++        if await self._rooms.get_by_name_key(name_key) is not None:
++            raise ConflictError("A room with this name already exists")
++        room = Room(
++            name=name,
++            name_key=name_key,
++            timezone=timezone,
++            opens_at=_parse_time(opens_at_value),
++            closes_at=_parse_time(closes_at_value),
++            open_days=sorted(open_days),
++            capacity=capacity,
++            owner_id=owner_id,
++        )
++        try:
++            await self._rooms.add(room)
++            await self._session.commit()
++        except IntegrityError:
++            await self._session.rollback()
++            raise ConflictError("A room with this name already exists") from None
++        return room
++
++    async def list_rooms(self) -> list[Room]:
++        return await self._rooms.list_all()
++
++    async def _room_or_404(self, room_id: uuid.UUID) -> Room:
++        room = await self._rooms.get_for_update(room_id)
++        if room is None:
++            raise NotFoundError("Room not found")
++        return room
++
++    async def create_closure(
++        self,
++        room_id: uuid.UUID,
++        user_id: uuid.UUID,
++        starts_at: datetime,
++        ends_at: datetime,
++        reason: str,
++    ) -> ClosureResult:
++        async with booking_lock():
++            room = await self._room_or_404(room_id)
++            if room.owner_id != user_id:
++                raise ForbiddenError("Only the room owner can close the room")
++            now = utcnow()
++            if ends_at <= starts_at:
++                raise RuleViolationError("A closure must end after it starts")
++            if ends_at <= now:
++                raise RuleViolationError("A closure must end in the future")
++
++            closure = await self._rooms.add_closure(
++                RoomClosure(
++                    room_id=room.id, starts_at=starts_at, ends_at=ends_at, reason=reason
++                )
++            )
++            affected = [
++                b
++                for b in await self._bookings.active_overlapping(
++                    room.id, starts_at, ends_at
++                )
++                if b.ends_at > now
++            ]
++            for booking in affected:
++                booking.status = "cancelled"
++                booking.cancel_reason = "closure"
++                booking.late_cancellation = False
++            await self._session.flush()
++            await promote_waitlist(self._session, room.id, now)
++            await self._session.commit()
++            return ClosureResult(closure=closure, cancelled_bookings=affected)
++
++    async def delete_closure(self, closure_id: uuid.UUID, user_id: uuid.UUID) -> None:
++        async with booking_lock():
++            closure = await self._rooms.get_closure(closure_id)
++            if closure is None:
++                raise NotFoundError("Closure not found")
++            room = await self._room_or_404(closure.room_id)
++            if room.owner_id != user_id:
++                raise ForbiddenError("Only the room owner can reopen the room")
++            await self._rooms.delete_closure(closure)
++            await promote_waitlist(self._session, room.id, utcnow())
++            await self._session.commit()
++
++    async def availability(
++        self, room_id: uuid.UUID, local_date: date
++    ) -> list[tuple[datetime, datetime]]:
++        room = await self._rooms.get(room_id)  # read only: no row lock
++        if room is None:
++            raise NotFoundError("Room not found")
++        period: Period | None = schedule_for(room).period_on(local_date)
++        if period is None:
++            return []
++        busy: list[tuple[datetime, datetime]] = [
++            (b.starts_at, b.ends_at)
++            for b in await self._bookings.active_overlapping(
++                room.id, period.starts_at, period.ends_at
++            )
++        ]
++        busy += [
++            (c.starts_at, c.ends_at)
++            for c in await self._rooms.closures_overlapping(
++                room.id, period.starts_at, period.ends_at
++            )
++        ]
++        return free_intervals(period, busy)
++
++    async def rooms_free_for(
++        self, starts_at: datetime, ends_at: datetime, attendees: int
++    ) -> list[Room]:
++        """Rooms where a booking with these values breaks no rule (limit ignored)."""
++        now = utcnow()
++        result: list[Room] = []
++        for room in await self._rooms.list_by_capacity():
++            try:
++                check_capacity(room, attendees)
++                check_booking_times(schedule_for(room), starts_at, ends_at, now)
++            except RuleViolationError:
++                continue
++            if await self._policy.has_conflict(room.id, starts_at, ends_at):
++                continue
++            result.append(room)
++        return result
++
++
++def _parse_time(value: str) -> time:
++    return datetime.strptime(value, "%H:%M").time()
+diff --git a/src/services/scheduling.py b/src/services/scheduling.py
+new file mode 100644
+index 0000000..cbd1fcf
+--- /dev/null
++++ b/src/services/scheduling.py
+@@ -0,0 +1,144 @@
++"""Pure time rules for rooms: opening periods, DST handling, and time checks.
++
++Everything here works on aware UTC datetimes at the boundary and on naive
++local wall-clock times in the room's zone in between. No database access.
++"""
++
++from __future__ import annotations
++
++from collections.abc import Iterable
++from dataclasses import dataclass
++from datetime import date, datetime, time, timedelta, timezone
++from typing import NamedTuple
++from zoneinfo import ZoneInfo
++
++from src.core.booking_errors import RuleViolationError
++
++MIN_LENGTH = timedelta(minutes=15)
++MAX_LENGTH = timedelta(hours=4)
++
++
++class Period(NamedTuple):
++    starts_at: datetime  # aware UTC, inclusive
++    ends_at: datetime  # aware UTC, exclusive
++
++
++@dataclass(frozen=True)
++class Schedule:
++    tz: ZoneInfo
++    opens_at: time
++    closes_at: time
++    open_days: frozenset[int]
++
++    def period_on(self, local_date: date) -> Period | None:
++        """The opening period that begins on the given local date, if any."""
++        if local_date.weekday() not in self.open_days:
++            return None
++        opens = local_to_utc(datetime.combine(local_date, self.opens_at), self.tz)
++        # closes_at not later than opens_at means the following day (equal = 24h).
++        close_date = (
++            local_date + timedelta(days=1)
++            if self.closes_at <= self.opens_at
++            else local_date
++        )
++        closes = local_to_utc(datetime.combine(close_date, self.closes_at), self.tz)
++        return Period(opens, closes)
++
++    def period_containing(
++        self, starts_at: datetime, ends_at: datetime
++    ) -> Period | None:
++        """The one opening period that holds the whole interval, if any."""
++        start_date = utc_to_local(starts_at, self.tz).date()
++        # A period starting the previous local day can run past midnight.
++        for candidate in (start_date - timedelta(days=1), start_date):
++            period = self.period_on(candidate)
++            if period and period.starts_at <= starts_at and ends_at <= period.ends_at:
++                return period
++        return None
++
++
++def local_to_utc(local: datetime, tz: ZoneInfo) -> datetime:
++    """Convert a naive local time to aware UTC using PEP 495 fold=0 rules.
++
++    Skipped times (spring forward) use the offset from before the change, so
++    02:30 becomes 03:30. Repeated times (fall back) take the first occurrence.
++    """
++    return local.replace(tzinfo=tz, fold=0).astimezone(timezone.utc)
++
++
++def utc_to_local(instant: datetime, tz: ZoneInfo) -> datetime:
++    """Naive wall-clock time in the given zone."""
++    return instant.astimezone(tz).replace(tzinfo=None)
++
++
++def _on_quarter_hour(instant: datetime) -> bool:
++    return instant.minute % 15 == 0 and instant.second == 0 and instant.microsecond == 0
++
++
++def check_booking_times(
++    schedule: Schedule, starts_at: datetime, ends_at: datetime, now: datetime
++) -> None:
++    """Time rules for a booking. Raises RuleViolationError (422) on failure.
++
++    The quarter-hour rule is applied to the room's local wall-clock time.
++    """
++    if starts_at <= now:
++        raise RuleViolationError("Booking must start in the future")
++    length = ends_at - starts_at
++    if length < MIN_LENGTH or length > MAX_LENGTH:
++        raise RuleViolationError(
++            "Booking length must be between 15 minutes and 4 hours"
++        )
++    local_start = utc_to_local(starts_at, schedule.tz)
++    local_end = utc_to_local(ends_at, schedule.tz)
++    if not (_on_quarter_hour(local_start) and _on_quarter_hour(local_end)):
++        raise RuleViolationError("Start and end must be on a quarter hour")
++    if schedule.period_containing(starts_at, ends_at) is None:
++        raise RuleViolationError(
++            "Booking must lie within one opening period of the room"
++        )
++
++
++def series_start(schedule: Schedule, first_start: datetime, index: int) -> datetime:
++    """Start of the index-th weekly occurrence, at the same local wall-clock time."""
++    if index == 0:
++        return first_start
++    local = utc_to_local(first_start, schedule.tz) + timedelta(weeks=index)
++    return local_to_utc(local, schedule.tz)
++
++
++def free_intervals(
++    period: Period, busy: Iterable[tuple[datetime, datetime]]
++) -> list[tuple[datetime, datetime]]:
++    """Parts of the period not covered by busy intervals.
++
++    Busy intervals that touch or overlap are merged first, so the result never
++    has two free parts that touch and never has an empty one.
++    """
++    merged: list[tuple[datetime, datetime]] = []
++    for start, end in sorted(busy):
++        start = max(start, period.starts_at)
++        end = min(end, period.ends_at)
++        if start >= end:
++            continue
++        if merged and start <= merged[-1][1]:
++            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
++        else:
++            merged.append((start, end))
++
++    free: list[tuple[datetime, datetime]] = []
++    cursor = period.starts_at
++    for start, end in merged:
++        if start > cursor:
++            free.append((cursor, start))
++        cursor = max(cursor, end)
++    if cursor < period.ends_at:
++        free.append((cursor, period.ends_at))
++    return free
++
++
++def overlaps(
++    a_start: datetime, a_end: datetime, b_start: datetime, b_end: datetime
++) -> bool:
++    """Open-interval overlap: touching periods do not overlap."""
++    return a_start < b_end and b_start < a_end
+diff --git a/src/services/waitlist_service.py b/src/services/waitlist_service.py
+new file mode 100644
+index 0000000..acc3772
+--- /dev/null
++++ b/src/services/waitlist_service.py
+@@ -0,0 +1,125 @@
++import uuid
++from datetime import datetime
++
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.core.booking_errors import (
++    BookingError,
++    ConflictError,
++    ForbiddenError,
++    NotFoundError,
++)
++from src.models.booking import Booking, WaitlistEntry
++from src.repositories.booking_repository import BookingRepository
++from src.repositories.room_repository import RoomRepository
++from src.repositories.waitlist_repository import WaitlistRepository
++from src.services.booking_policy import BookingPolicy, check_capacity, schedule_for
++from src.services.clock import utcnow
++from src.services.locks import booking_lock
++from src.services.scheduling import check_booking_times
++
++
++async def promote_waitlist(
++    session: AsyncSession, room_id: uuid.UUID, now: datetime
++) -> None:
++    """Book waiting entries of a room, oldest first, where a booking would now succeed.
++
++    Entries that cannot be booked stay waiting and do not block the ones after
++    them. Must be called while holding booking_lock(), before the commit.
++    """
++    rooms = RoomRepository(session)
++    bookings = BookingRepository(session)
++    waitlist = WaitlistRepository(session)
++    policy = BookingPolicy(session)
++
++    room = await rooms.get(room_id)
++    if room is None:
++        return
++    schedule = schedule_for(room)
++    for entry in await waitlist.waiting_for_room(room_id):
++        try:
++            check_capacity(room, entry.attendees)
++            check_booking_times(schedule, entry.starts_at, entry.ends_at, now)
++            await policy.check_free(room.id, entry.starts_at, entry.ends_at)
++            await policy.check_limit(entry.user_id, now)
++        except BookingError:
++            continue
++        booking = await bookings.add(
++            Booking(
++                room_id=room.id,
++                user_id=entry.user_id,
++                series_id=None,
++                title=entry.title,
++                starts_at=entry.starts_at,
++                ends_at=entry.ends_at,
++                attendees=entry.attendees,
++                status="active",
++                cancel_reason=None,
++                late_cancellation=False,
++            )
++        )
++        entry.status = "booked"
++        entry.booking_id = booking.id
++        await session.flush()
++
++
++class WaitlistService:
++    def __init__(self, session: AsyncSession) -> None:
++        self._session = session
++        self._rooms = RoomRepository(session)
++        self._waitlist = WaitlistRepository(session)
++        self._policy = BookingPolicy(session)
++
++    async def join(
++        self,
++        room_id: uuid.UUID,
++        user_id: uuid.UUID,
++        title: str,
++        starts_at: datetime,
++        ends_at: datetime,
++        attendees: int,
++    ) -> WaitlistEntry:
++        async with booking_lock():
++            room = await self._rooms.get(room_id)
++            if room is None:
++                raise NotFoundError("Room not found")
++            now = utcnow()
++            check_capacity(room, attendees)
++            check_booking_times(schedule_for(room), starts_at, ends_at, now)
++            if await self._waitlist.has_waiting_overlap(
++                room.id, user_id, starts_at, ends_at
++            ):
++                raise ConflictError("You are already waiting for an overlapping time")
++            if not await self._policy.has_conflict(room.id, starts_at, ends_at):
++                raise ConflictError(
++                    "The time is available, so it can be booked directly"
++                )
++            entry = await self._waitlist.add(
++                WaitlistEntry(
++                    room_id=room.id,
++                    user_id=user_id,
++                    title=title,
++                    starts_at=starts_at,
++                    ends_at=ends_at,
++                    attendees=attendees,
++                    status="waiting",
++                    booking_id=None,
++                )
++            )
++            await self._session.commit()
++            return entry
++
++    async def list_for_user(self, user_id: uuid.UUID) -> list[WaitlistEntry]:
++        return await self._waitlist.list_for_user(user_id)
++
++    async def leave(self, entry_id: uuid.UUID, user_id: uuid.UUID) -> None:
++        async with booking_lock():
++            entry = await self._waitlist.get(entry_id)
++            if entry is None:
++                raise NotFoundError("Waitlist entry not found")
++            if entry.user_id != user_id:
++                raise ForbiddenError("You can only leave your own waitlist entries")
++            if entry.status != "waiting":
++                raise ConflictError("Only a waiting entry can be left")
++            entry.status = "left"
++            await self._session.commit()
+diff --git a/tests/bdd/features/rooms.feature b/tests/bdd/features/rooms.feature
+new file mode 100644
+index 0000000..24c59a7
+--- /dev/null
++++ b/tests/bdd/features/rooms.feature
+@@ -0,0 +1,45 @@
++Feature: Meeting room bookings
++  As a signed-in user
++  I want to book meeting rooms and wait for rooms that are taken
++  So that I can meet without clashing with others
++
++  Background:
++    Given a signed-in user "Alice"
++    And a signed-in user "Bob"
++    And "Alice" has a room "Atrium" in "Europe/Berlin" open from "09:00" to "17:00" with capacity 4
++
++  Scenario: A booking inside the opening hours is accepted
++    When "Bob" books "Atrium" from "2030-06-10T11:00:00+02:00" to "2030-06-10T12:00:00+02:00" for 2 people
++    Then the response status is 201
++    And the response field "starts_at" is "2030-06-10T09:00:00Z"
++
++  Scenario: A booking that overlaps another is refused
++    Given "Alice" books "Atrium" from "2030-06-10T11:00:00+02:00" to "2030-06-10T12:00:00+02:00" for 1 people
++    When "Bob" books "Atrium" from "2030-06-10T11:30:00+02:00" to "2030-06-10T12:30:00+02:00" for 1 people
++    Then the response status is 409
++
++  Scenario: Bookings that only touch are both accepted
++    Given "Alice" books "Atrium" from "2030-06-10T11:00:00+02:00" to "2030-06-10T12:00:00+02:00" for 1 people
++    When "Bob" books "Atrium" from "2030-06-10T12:00:00+02:00" to "2030-06-10T13:00:00+02:00" for 1 people
++    Then the response status is 201
++
++  Scenario: A booking that runs past closing time is refused
++    When "Bob" books "Atrium" from "2030-06-10T16:00:00+02:00" to "2030-06-10T18:00:00+02:00" for 1 people
++    Then the response status is 422
++
++  Scenario: Only the owner can close the room
++    When "Bob" closes "Atrium" from "2030-06-10T10:00:00+02:00" to "2030-06-10T11:00:00+02:00" because "Repairs"
++    Then the response status is 403
++
++  Scenario: A closure cancels the bookings it overlaps
++    Given "Bob" books "Atrium" from "2030-06-10T10:00:00+02:00" to "2030-06-10T11:00:00+02:00" for 1 people
++    When "Alice" closes "Atrium" from "2030-06-10T10:30:00+02:00" to "2030-06-10T12:00:00+02:00" because "Repairs"
++    Then the response status is 201
++    And "Bob" has a "cancelled" booking with cancel reason "closure"
++
++  Scenario: A waiting entry is booked when the holder cancels
++    Given "Alice" books "Atrium" from "2030-06-10T11:00:00+02:00" to "2030-06-10T12:00:00+02:00" for 1 people
++    And "Bob" joins the waiting list for "Atrium" from "2030-06-10T11:00:00+02:00" to "2030-06-10T12:00:00+02:00" for 1 people
++    When "Alice" cancels her booking
++    Then the response status is 200
++    And "Bob"'s waiting list entry is "booked"
+diff --git a/tests/bdd/test_rooms_bdd.py b/tests/bdd/test_rooms_bdd.py
+new file mode 100644
+index 0000000..385b9ba
+--- /dev/null
++++ b/tests/bdd/test_rooms_bdd.py
+@@ -0,0 +1,286 @@
++"""
++BDD step definitions for rooms.feature.
++
++All step functions are synchronous — see tests/bdd/conftest.py for explanation.
++Data is shared between steps through the `ctx` fixture.
++"""
++
++import sqlite3
++from typing import Any
++
++import pytest
++from pytest_bdd import given, parsers, scenarios, then, when
++from starlette.testclient import TestClient
++
++from tests.bdd.conftest import BDD_TEST_DB_PATH
++
++scenarios("features/rooms.feature")
++
++PASSWORD = "ValidPass1"
++ROOM_TABLES = (
++    "waitlist_entries",
++    "bookings",
++    "booking_series",
++    "room_closures",
++    "rooms",
++)
++
++
++@pytest.fixture
++def ctx() -> dict[str, Any]:
++    return {"tokens": {}, "rooms": {}, "last": None, "bookings": {}, "waitlist": {}}
++
++
++@pytest.fixture(autouse=True)
++def clean_room_tables():
++    yield
++    conn = sqlite3.connect(BDD_TEST_DB_PATH)
++    for table in ROOM_TABLES:
++        conn.execute(f"DELETE FROM {table}")
++    conn.commit()
++    conn.close()
++
++
++def _auth(ctx: dict[str, Any], name: str) -> dict[str, str]:
++    return {"Authorization": f"Bearer {ctx['tokens'][name]}"}
++
++
++def _book(
++    sync_client: TestClient,
++    ctx: dict[str, Any],
++    name: str,
++    room: str,
++    start: str,
++    end: str,
++    people: int,
++):
++    response = sync_client.post(
++        f"/api/v1/rooms/{ctx['rooms'][room]['id']}/bookings",
++        json={
++            "title": "Meeting",
++            "starts_at": start,
++            "ends_at": end,
++            "attendees": people,
++        },
++        headers=_auth(ctx, name),
++    )
++    ctx["last"] = response
++    if response.status_code == 201:
++        ctx["bookings"][name] = response.json()
++    return response
++
++
++# ---------------------------------------------------------------------------
++# Given
++# ---------------------------------------------------------------------------
++
++
++@given(parsers.parse('a signed-in user "{name}"'))
++def signed_in_user(sync_client: TestClient, ctx: dict[str, Any], name: str) -> None:
++    email = f"{name.lower()}@example.com"
++    sync_client.post(
++        "/api/v1/auth/register", json={"email": email, "password": PASSWORD}
++    )
++    login = sync_client.post(
++        "/api/v1/auth/login", json={"email": email, "password": PASSWORD}
++    )
++    assert login.status_code == 200, login.text
++    ctx["tokens"][name] = login.json()["access_token"]
++
++
++@given(
++    parsers.parse(
++        '"{owner}" has a room "{room}" in "{tz}" open from "{opens}" to "{closes}"'
++        " with capacity {capacity:d}"
++    )
++)
++def has_room(
++    sync_client: TestClient,
++    ctx: dict[str, Any],
++    owner: str,
++    room: str,
++    tz: str,
++    opens: str,
++    closes: str,
++    capacity: int,
++) -> None:
++    response = sync_client.post(
++        "/api/v1/rooms",
++        json={
++            "name": room,
++            "timezone": tz,
++            "opens_at": opens,
++            "closes_at": closes,
++            "capacity": capacity,
++        },
++        headers=_auth(ctx, owner),
++    )
++    assert response.status_code == 201, response.text
++    ctx["rooms"][room] = response.json()
++
++
++@given(
++    parsers.parse(
++        '"{name}" books "{room}" from "{start}" to "{end}" for {people:d} people'
++    )
++)
++def given_booking(
++    sync_client: TestClient,
++    ctx: dict[str, Any],
++    name: str,
++    room: str,
++    start: str,
++    end: str,
++    people: int,
++) -> None:
++    response = _book(sync_client, ctx, name, room, start, end, people)
++    assert response.status_code == 201, response.text
++
++
++@given(
++    parsers.parse(
++        '"{name}" joins the waiting list for "{room}" from "{start}" to "{end}"'
++        " for {people:d} people"
++    )
++)
++def given_waiting(
++    sync_client: TestClient,
++    ctx: dict[str, Any],
++    name: str,
++    room: str,
++    start: str,
++    end: str,
++    people: int,
++) -> None:
++    response = _wait(sync_client, ctx, name, room, start, end, people)
++    assert response.status_code == 201, response.text
++
++
++# ---------------------------------------------------------------------------
++# When
++# ---------------------------------------------------------------------------
++
++
++@when(
++    parsers.parse(
++        '"{name}" books "{room}" from "{start}" to "{end}" for {people:d} people'
++    )
++)
++def when_booking(
++    sync_client: TestClient,
++    ctx: dict[str, Any],
++    name: str,
++    room: str,
++    start: str,
++    end: str,
++    people: int,
++) -> None:
++    _book(sync_client, ctx, name, room, start, end, people)
++
++
++def _wait(
++    sync_client: TestClient,
++    ctx: dict[str, Any],
++    name: str,
++    room: str,
++    start: str,
++    end: str,
++    people: int,
++):
++    response = sync_client.post(
++        f"/api/v1/rooms/{ctx['rooms'][room]['id']}/waitlist",
++        json={
++            "title": "Wanted",
++            "starts_at": start,
++            "ends_at": end,
++            "attendees": people,
++        },
++        headers=_auth(ctx, name),
++    )
++    ctx["last"] = response
++    if response.status_code == 201:
++        ctx["waitlist"][name] = response.json()["id"]
++    return response
++
++
++@when(
++    parsers.parse(
++        '"{name}" joins the waiting list for "{room}" from "{start}" to "{end}"'
++        " for {people:d} people"
++    )
++)
++def when_waiting(
++    sync_client: TestClient,
++    ctx: dict[str, Any],
++    name: str,
++    room: str,
++    start: str,
++    end: str,
++    people: int,
++) -> None:
++    _wait(sync_client, ctx, name, room, start, end, people)
++
++
++@when(parsers.parse('"{name}" cancels her booking'))
++def when_cancel(sync_client: TestClient, ctx: dict[str, Any], name: str) -> None:
++    booking_id = ctx["bookings"][name]["id"]
++    ctx["last"] = sync_client.post(
++        f"/api/v1/bookings/{booking_id}/cancel", headers=_auth(ctx, name)
++    )
++
++
++@when(
++    parsers.parse(
++        '"{name}" closes "{room}" from "{start}" to "{end}" because "{reason}"'
++    )
++)
++def when_close(
++    sync_client: TestClient,
++    ctx: dict[str, Any],
++    name: str,
++    room: str,
++    start: str,
++    end: str,
++    reason: str,
++) -> None:
++    ctx["last"] = sync_client.post(
++        f"/api/v1/rooms/{ctx['rooms'][room]['id']}/closures",
++        json={"starts_at": start, "ends_at": end, "reason": reason},
++        headers=_auth(ctx, name),
++    )
++
++
++# ---------------------------------------------------------------------------
++# Then
++# ---------------------------------------------------------------------------
++
++
++@then(parsers.parse("the response status is {code:d}"))
++def response_status(ctx: dict[str, Any], code: int) -> None:
++    assert ctx["last"].status_code == code, ctx["last"].text
++
++
++@then(parsers.parse('the response field "{field}" is "{value}"'))
++def response_field(ctx: dict[str, Any], field: str, value: str) -> None:
++    assert ctx["last"].json()[field] == value
++
++
++@then(parsers.parse('"{name}" has a "{status}" booking with cancel reason "{reason}"'))
++def has_booking_status(
++    sync_client: TestClient, ctx: dict[str, Any], name: str, status: str, reason: str
++) -> None:
++    bookings = sync_client.get(
++        "/api/v1/bookings?include_cancelled=true", headers=_auth(ctx, name)
++    ).json()
++    assert any(
++        b["status"] == status and b["cancel_reason"] == reason for b in bookings
++    ), bookings
++
++
++@then(parsers.parse('"{name}"\'s waiting list entry is "{status}"'))
++def waiting_entry_status(
++    sync_client: TestClient, ctx: dict[str, Any], name: str, status: str
++) -> None:
++    entries = sync_client.get("/api/v1/waitlist", headers=_auth(ctx, name)).json()
++    entry = next(e for e in entries if e["id"] == ctx["waitlist"][name])
++    assert entry["status"] == status, entry
+diff --git a/tests/integration/conftest.py b/tests/integration/conftest.py
+new file mode 100644
+index 0000000..130dda3
+--- /dev/null
++++ b/tests/integration/conftest.py
+@@ -0,0 +1,137 @@
++import uuid
++from collections.abc import AsyncGenerator
++from dataclasses import dataclass
++from datetime import UTC, datetime, timedelta
++from typing import Any
++
++import pytest
++from httpx import ASGITransport, AsyncClient
++from sqlalchemy import text
++from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
++
++from src.core.security import create_access_token
++from src.db.session import get_db
++from src.main import app
++from src.models.user import User
++
++BOOKING_TABLES = (
++    "waitlist_entries",
++    "bookings",
++    "booking_series",
++    "room_closures",
++    "rooms",
++)
++
++
++@dataclass
++class Member:
++    id: uuid.UUID
++    headers: dict[str, str]
++
++
++@pytest.fixture
++def session_factory(db_engine: Any) -> async_sessionmaker[AsyncSession]:
++    return async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
++
++
++@pytest.fixture
++async def api(
++    session_factory: async_sessionmaker[AsyncSession],
++) -> AsyncGenerator[AsyncClient, None]:
++    """HTTP client; each request gets its own database session, as in production."""
++
++    async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
++        async with session_factory() as session:
++            yield session
++
++    app.dependency_overrides[get_db] = override_get_db
++    async with AsyncClient(
++        transport=ASGITransport(app=app), base_url="http://test"
++    ) as client:
++        yield client
++    app.dependency_overrides.clear()
++
++
++@pytest.fixture(autouse=True)
++async def clean_booking_tables(
++    session_factory: async_sessionmaker[AsyncSession],
++) -> AsyncGenerator[None, None]:
++    yield
++    async with session_factory() as session:
++        for table in BOOKING_TABLES:
++            await session.execute(text(f"DELETE FROM {table}"))
++        await session.commit()
++
++
++@pytest.fixture
++def make_member(session_factory: async_sessionmaker[AsyncSession]):  # type: ignore[no-untyped-def]
++    async def _make() -> Member:
++        async with session_factory() as session:
++            user = User(
++                email=f"{uuid.uuid4().hex}@example.com", hashed_password="unused"
++            )
++            session.add(user)
++            await session.commit()
++            await session.refresh(user)
++            token = create_access_token(subject=str(user.id))
++        return Member(id=user.id, headers={"Authorization": f"Bearer {token}"})
++
++    return _make
++
++
++@pytest.fixture
++async def owner(make_member):  # type: ignore[no-untyped-def]
++    return await make_member()
++
++
++@pytest.fixture
++async def other(make_member):  # type: ignore[no-untyped-def]
++    return await make_member()
++
++
++# Far-future Monday, so every time is in the future.
++FUTURE_DAY = datetime(2030, 6, 10, tzinfo=UTC)
++
++
++def at(hour: int, minute: int = 0, day: datetime = FUTURE_DAY) -> str:
++    """UTC instant as ISO 8601 with a Z suffix (safe to put in a query string)."""
++    return (
++        (day + timedelta(hours=hour, minutes=minute)).isoformat().replace("+00:00", "Z")
++    )
++
++
++async def create_room(
++    api: AsyncClient, member: Member, **overrides: Any
++) -> dict[str, Any]:
++    payload: dict[str, Any] = {
++        "name": f"Room {uuid.uuid4().hex[:8]}",
++        "timezone": "Europe/Berlin",
++        "opens_at": "00:00",
++        "closes_at": "00:00",
++        "capacity": 10,
++    }
++    payload.update(overrides)
++    response = await api.post("/api/v1/rooms", json=payload, headers=member.headers)
++    assert response.status_code == 201, response.text
++    return response.json()
++
++
++async def book(
++    api: AsyncClient,
++    member: Member,
++    room_id: str,
++    starts_at: str,
++    ends_at: str,
++    attendees: int = 1,
++    title: str = "Meeting",
++) -> Any:
++    return await api.post(
++        f"/api/v1/rooms/{room_id}/bookings",
++        json={
++            "title": title,
++            "starts_at": starts_at,
++            "ends_at": ends_at,
++            "attendees": attendees,
++        },
++        headers=member.headers,
++    )
+diff --git a/tests/integration/test_bookings_api.py b/tests/integration/test_bookings_api.py
+new file mode 100644
+index 0000000..a8cb84a
+--- /dev/null
++++ b/tests/integration/test_bookings_api.py
+@@ -0,0 +1,586 @@
++from datetime import UTC, datetime, timedelta
++
++from httpx import AsyncClient
++
++from tests.integration.conftest import Member, at, book, create_room
++
++JUNE_17 = datetime(2030, 6, 17, tzinfo=UTC)
++JUNE_24 = datetime(2030, 6, 24, tzinfo=UTC)
++
++# Room used for opening-period checks: 09:00-17:00 Berlin, i.e. 07:00-15:00 UTC in June.
++OFFICE_HOURS = {"opens_at": "09:00", "closes_at": "17:00"}
++
++
++def near_future(hours: float) -> tuple[str, str]:
++    """A quarter-hour aligned start about `hours` from now, and one hour later."""
++    start = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(hours=hours)
++    start -= timedelta(minutes=start.minute % 15)
++    end = start + timedelta(hours=1)
++    return start.isoformat().replace("+00:00", "Z"), end.isoformat().replace(
++        "+00:00", "Z"
++    )
++
++
++class TestCreateBooking:
++    async def test_response_fields_and_utc_output(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner, capacity=8)
++        response = await book(
++            api,
++            other,
++            room["id"],
++            "2030-06-10T12:00:00+02:00",
++            "2030-06-10T13:30:00+02:00",
++            attendees=3,
++        )
++        assert response.status_code == 201
++        body = response.json()
++        assert body["room_id"] == room["id"]
++        assert body["user_id"] == str(other.id)
++        assert body["title"] == "Meeting"
++        assert body["starts_at"] == "2030-06-10T10:00:00Z"
++        assert body["ends_at"] == "2030-06-10T11:30:00Z"
++        assert body["attendees"] == 3
++        assert body["series_id"] is None
++        assert body["status"] == "active"
++        assert body["cancel_reason"] is None
++        assert body["late_cancellation"] is False
++
++    async def test_request_times_need_an_offset(self, api: AsyncClient, owner: Member):
++        room = await create_room(api, owner)
++        response = await book(
++            api, owner, room["id"], "2030-06-10T10:00:00", "2030-06-10T11:00:00"
++        )
++        assert response.status_code == 422
++
++    async def test_time_rules_are_422(self, api: AsyncClient, owner: Member):
++        room = await create_room(api, owner, **OFFICE_HOURS)
++        cases = [
++            ("2020-01-01T10:00:00Z", "2020-01-01T11:00:00Z"),  # in the past
++            (at(9), at(9, 10)),  # 10 minutes
++            (at(7), at(11, 15)),  # 4h15m
++            (at(9, 7), at(10, 7)),  # not a quarter hour
++            ("2030-06-10T09:00:30Z", "2030-06-10T10:00:00Z"),  # has seconds
++            (at(5), at(6)),  # 07:00 Berlin: before opening
++            (at(14), at(16)),  # 16:00-18:00 Berlin crosses closing (17:00)
++        ]
++        for starts, ends in cases:
++            response = await book(api, owner, room["id"], starts, ends)
++            assert response.status_code == 422, (starts, ends, response.text)
++
++    async def test_booking_exactly_at_opening_and_closing_is_allowed(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner, **OFFICE_HOURS)
++        assert (
++            await book(api, owner, room["id"], at(7), at(9))
++        ).status_code == 201  # 09:00-11:00 Berlin
++        assert (
++            await book(api, owner, room["id"], at(13), at(15))
++        ).status_code == 201  # 15:00-17:00 Berlin
++
++    async def test_attendees_must_fit_the_room(self, api: AsyncClient, owner: Member):
++        room = await create_room(api, owner, capacity=4)
++        assert (
++            await book(api, owner, room["id"], at(10), at(11), attendees=0)
++        ).status_code == 422
++        assert (
++            await book(api, owner, room["id"], at(10), at(11), attendees=5)
++        ).status_code == 422
++        assert (
++            await book(api, owner, room["id"], at(10), at(11), attendees=4)
++        ).status_code == 201
++
++    async def test_overlap_is_409_and_touching_is_allowed(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        assert (await book(api, owner, room["id"], at(10), at(11))).status_code == 201
++        assert (
++            await book(api, other, room["id"], at(10, 45), at(11, 30))
++        ).status_code == 409
++        assert (await book(api, other, room["id"], at(11), at(12))).status_code == 201
++
++    async def test_closure_blocks_booking(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        await api.post(
++            f"/api/v1/rooms/{room['id']}/closures",
++            json={"starts_at": at(10), "ends_at": at(11), "reason": "Closed"},
++            headers=owner.headers,
++        )
++        assert (
++            await book(api, other, room["id"], at(10), at(10, 30))
++        ).status_code == 409
++
++    async def test_user_may_have_three_upcoming_bookings(
++        self, api: AsyncClient, owner: Member
++    ):
++        room_a = await create_room(api, owner)
++        room_b = await create_room(api, owner)
++        first = await book(api, owner, room_a["id"], at(10), at(11))
++        assert (await book(api, owner, room_b["id"], at(10), at(11))).status_code == 201
++        assert (await book(api, owner, room_a["id"], at(12), at(13))).status_code == 201
++        assert (await book(api, owner, room_b["id"], at(12), at(13))).status_code == 409
++        await api.post(
++            f"/api/v1/bookings/{first.json()['id']}/cancel", headers=owner.headers
++        )
++        assert (await book(api, owner, room_b["id"], at(12), at(13))).status_code == 201
++
++    async def test_all_upcoming_bookings_of_one_series_count_as_one(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner)
++        series = await api.post(
++            f"/api/v1/rooms/{room['id']}/series",
++            json={
++                "title": "Standup",
++                "starts_at": at(10),
++                "ends_at": at(10, 30),
++                "attendees": 1,
++                "occurrences": 3,
++            },
++            headers=owner.headers,
++        )
++        assert series.status_code == 201
++        assert (await book(api, owner, room["id"], at(12), at(13))).status_code == 201
++        assert (await book(api, owner, room["id"], at(14), at(15))).status_code == 201
++        assert (await book(api, owner, room["id"], at(16), at(17))).status_code == 409
++
++
++class TestSeries:
++    async def test_weekly_occurrences_in_time_order(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner)
++        response = await api.post(
++            f"/api/v1/rooms/{room['id']}/series",
++            json={
++                "title": "Weekly",
++                "starts_at": at(10),
++                "ends_at": at(11),
++                "attendees": 2,
++                "occurrences": 3,
++            },
++            headers=owner.headers,
++        )
++        assert response.status_code == 201
++        body = response.json()
++        assert body["room_id"] == room["id"]
++        assert body["skipped"] == []
++        starts = [b["starts_at"] for b in body["bookings"]]
++        assert starts == [
++            "2030-06-10T10:00:00Z",
++            "2030-06-17T10:00:00Z",
++            "2030-06-24T10:00:00Z",
++        ]
++        assert {b["series_id"] for b in body["bookings"]} == {body["id"]}
++
++    async def test_fail_books_nothing_when_one_occurrence_conflicts(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner)
++        await book(api, owner, room["id"], at(10, day=JUNE_17), at(11, day=JUNE_17))
++        response = await api.post(
++            f"/api/v1/rooms/{room['id']}/series",
++            json={
++                "title": "Weekly",
++                "starts_at": at(10),
++                "ends_at": at(11),
++                "attendees": 1,
++                "occurrences": 3,
++            },
++            headers=owner.headers,
++        )
++        assert response.status_code == 409
++        mine = (await api.get("/api/v1/bookings", headers=owner.headers)).json()
++        assert len(mine) == 1
++
++    async def test_skip_leaves_out_conflicting_occurrences(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner)
++        await book(
++            api, owner, room["id"], "2030-06-17T10:00:00Z", "2030-06-17T11:00:00Z"
++        )
++        response = await api.post(
++            f"/api/v1/rooms/{room['id']}/series",
++            json={
++                "title": "Weekly",
++                "starts_at": at(10),
++                "ends_at": at(11),
++                "attendees": 1,
++                "occurrences": 3,
++                "on_conflict": "skip",
++            },
++            headers=owner.headers,
++        )
++        assert response.status_code == 201
++        body = response.json()
++        assert body["skipped"] == ["2030-06-17T10:00:00Z"]
++        assert [b["starts_at"] for b in body["bookings"]] == [
++            "2030-06-10T10:00:00Z",
++            "2030-06-24T10:00:00Z",
++        ]
++
++    async def test_skip_with_nothing_left_is_409(self, api: AsyncClient, owner: Member):
++        room = await create_room(api, owner)
++        await api.post(
++            f"/api/v1/rooms/{room['id']}/closures",
++            json={
++                "starts_at": at(9),
++                "ends_at": at(12, day=JUNE_17),
++                "reason": "Closed",
++            },
++            headers=owner.headers,
++        )
++        response = await api.post(
++            f"/api/v1/rooms/{room['id']}/series",
++            json={
++                "title": "W",
++                "starts_at": at(10),
++                "ends_at": at(11),
++                "attendees": 1,
++                "occurrences": 2,
++                "on_conflict": "skip",
++            },
++            headers=owner.headers,
++        )
++        assert response.status_code == 409
++
++    async def test_time_rule_break_is_422_and_books_nothing(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner, **OFFICE_HOURS)
++        # 16:00-18:00 Berlin crosses the 17:00 closing time: the first occurrence fails.
++        response = await api.post(
++            f"/api/v1/rooms/{room['id']}/series",
++            json={
++                "title": "W",
++                "starts_at": at(14),
++                "ends_at": at(16),
++                "attendees": 1,
++                "occurrences": 2,
++            },
++            headers=owner.headers,
++        )
++        assert response.status_code == 422
++        assert (await api.get("/api/v1/bookings", headers=owner.headers)).json() == []
++
++    async def test_occurrence_count_is_2_to_26(self, api: AsyncClient, owner: Member):
++        room = await create_room(api, owner)
++        for count in (1, 27):
++            response = await api.post(
++                f"/api/v1/rooms/{room['id']}/series",
++                json={
++                    "title": "W",
++                    "starts_at": at(10),
++                    "ends_at": at(11),
++                    "attendees": 1,
++                    "occurrences": count,
++                },
++                headers=owner.headers,
++            )
++            assert response.status_code == 422
++
++    async def test_new_series_counts_as_one_towards_the_limit(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner)
++        for hour in (10, 12, 14):
++            assert (
++                await book(api, owner, room["id"], at(hour), at(hour + 1))
++            ).status_code == 201
++        response = await api.post(
++            f"/api/v1/rooms/{room['id']}/series",
++            json={
++                "title": "W",
++                "starts_at": at(20),
++                "ends_at": at(21),
++                "attendees": 1,
++                "occurrences": 2,
++            },
++            headers=owner.headers,
++        )
++        assert response.status_code == 409
++
++
++class TestReschedule:
++    async def test_new_start_keeps_the_length(self, api: AsyncClient, owner: Member):
++        room = await create_room(api, owner)
++        booking = (await book(api, owner, room["id"], at(10), at(11, 30))).json()
++        response = await api.patch(
++            f"/api/v1/bookings/{booking['id']}",
++            json={"starts_at": at(14)},
++            headers=owner.headers,
++        )
++        assert response.status_code == 200
++        assert response.json()["starts_at"] == "2030-06-10T14:00:00Z"
++        assert response.json()["ends_at"] == "2030-06-10T15:30:00Z"
++
++    async def test_new_end_keeps_the_start(self, api: AsyncClient, owner: Member):
++        room = await create_room(api, owner)
++        booking = (await book(api, owner, room["id"], at(10), at(11))).json()
++        response = await api.patch(
++            f"/api/v1/bookings/{booking['id']}",
++            json={"ends_at": at(12, 15)},
++            headers=owner.headers,
++        )
++        assert response.json()["starts_at"] == "2030-06-10T10:00:00Z"
++        assert response.json()["ends_at"] == "2030-06-10T12:15:00Z"
++
++    async def test_neither_time_is_422(self, api: AsyncClient, owner: Member):
++        room = await create_room(api, owner)
++        booking = (await book(api, owner, room["id"], at(10), at(11))).json()
++        response = await api.patch(
++            f"/api/v1/bookings/{booking['id']}",
++            json={"scope": "one"},
++            headers=owner.headers,
++        )
++        assert response.status_code == 422
++
++    async def test_booking_does_not_conflict_with_itself(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner)
++        booking = (await book(api, owner, room["id"], at(10), at(11))).json()
++        response = await api.patch(
++            f"/api/v1/bookings/{booking['id']}",
++            json={"starts_at": at(10, 30), "ends_at": at(11, 30)},
++            headers=owner.headers,
++        )
++        assert response.status_code == 200
++
++    async def test_conflict_with_another_booking_is_409(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        await book(api, other, room["id"], at(12), at(13))
++        booking = (await book(api, owner, room["id"], at(10), at(11))).json()
++        response = await api.patch(
++            f"/api/v1/bookings/{booking['id']}",
++            json={"starts_at": at(12, 30), "ends_at": at(13, 30)},
++            headers=owner.headers,
++        )
++        assert response.status_code == 409
++
++    async def test_only_the_owner_may_reschedule(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        booking = (await book(api, owner, room["id"], at(10), at(11))).json()
++        response = await api.patch(
++            f"/api/v1/bookings/{booking['id']}",
++            json={"starts_at": at(13)},
++            headers=other.headers,
++        )
++        assert response.status_code == 403
++
++    async def test_cancelled_booking_is_409(self, api: AsyncClient, owner: Member):
++        room = await create_room(api, owner)
++        booking = (await book(api, owner, room["id"], at(10), at(11))).json()
++        await api.post(
++            f"/api/v1/bookings/{booking['id']}/cancel", headers=owner.headers
++        )
++        response = await api.patch(
++            f"/api/v1/bookings/{booking['id']}",
++            json={"starts_at": at(13)},
++            headers=owner.headers,
++        )
++        assert response.status_code == 409
++
++    async def test_following_moves_later_series_bookings_by_the_same_shift(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner)
++        series = (
++            await api.post(
++                f"/api/v1/rooms/{room['id']}/series",
++                json={
++                    "title": "W",
++                    "starts_at": at(10),
++                    "ends_at": at(11),
++                    "attendees": 1,
++                    "occurrences": 3,
++                },
++                headers=owner.headers,
++            )
++        ).json()
++        second = series["bookings"][1]
++        response = await api.patch(
++            f"/api/v1/bookings/{second['id']}",
++            json={
++                "starts_at": at(13, day=JUNE_17),
++                "ends_at": at(14, 30, day=JUNE_17),
++                "scope": "following",
++            },
++            headers=owner.headers,
++        )
++        assert response.status_code == 200
++        mine = {
++            b["id"]: b
++            for b in (await api.get("/api/v1/bookings", headers=owner.headers)).json()
++        }
++        assert mine[series["bookings"][0]["id"]]["starts_at"] == "2030-06-10T10:00:00Z"
++        assert mine[second["id"]]["starts_at"] == "2030-06-17T13:00:00Z"
++        assert mine[second["id"]]["ends_at"] == "2030-06-17T14:30:00Z"
++        assert mine[series["bookings"][2]["id"]]["starts_at"] == "2030-06-24T13:00:00Z"
++        assert mine[series["bookings"][2]["id"]]["ends_at"] == "2030-06-24T14:30:00Z"
++
++    async def test_following_moves_nothing_when_one_would_conflict(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        series = (
++            await api.post(
++                f"/api/v1/rooms/{room['id']}/series",
++                json={
++                    "title": "W",
++                    "starts_at": at(10),
++                    "ends_at": at(11),
++                    "attendees": 1,
++                    "occurrences": 3,
++                },
++                headers=owner.headers,
++            )
++        ).json()
++        await book(
++            api, other, room["id"], "2030-06-24T13:00:00Z", "2030-06-24T14:00:00Z"
++        )
++        response = await api.patch(
++            f"/api/v1/bookings/{series['bookings'][1]['id']}",
++            json={"starts_at": at(13, day=JUNE_17), "scope": "following"},
++            headers=owner.headers,
++        )
++        assert response.status_code == 409
++        mine = {
++            b["id"]: b
++            for b in (await api.get("/api/v1/bookings", headers=owner.headers)).json()
++        }
++        assert mine[series["bookings"][1]["id"]]["starts_at"] == "2030-06-17T10:00:00Z"
++        assert mine[series["bookings"][2]["id"]]["starts_at"] == "2030-06-24T10:00:00Z"
++
++    async def test_following_on_a_single_booking_is_the_same_as_one(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner)
++        booking = (await book(api, owner, room["id"], at(10), at(11))).json()
++        response = await api.patch(
++            f"/api/v1/bookings/{booking['id']}",
++            json={"starts_at": at(12), "scope": "following"},
++            headers=owner.headers,
++        )
++        assert response.status_code == 200
++        assert response.json()["starts_at"] == "2030-06-10T12:00:00Z"
++
++
++class TestCancel:
++    async def test_cancel_sets_user_reason_and_no_late_flag_when_far_away(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner)
++        booking = (await book(api, owner, room["id"], at(10), at(11))).json()
++        response = await api.post(
++            f"/api/v1/bookings/{booking['id']}/cancel", headers=owner.headers
++        )
++        assert response.status_code == 200
++        body = response.json()
++        assert body["status"] == "cancelled"
++        assert body["cancel_reason"] == "user"
++        assert body["late_cancellation"] is False
++
++    async def test_cancelling_within_24_hours_is_a_late_cancellation(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner)
++        starts, ends = near_future(2)
++        booking = (await book(api, owner, room["id"], starts, ends)).json()
++        response = await api.post(
++            f"/api/v1/bookings/{booking['id']}/cancel", headers=owner.headers
++        )
++        assert response.json()["late_cancellation"] is True
++
++    async def test_following_cancels_this_and_later_active_bookings(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner)
++        series = (
++            await api.post(
++                f"/api/v1/rooms/{room['id']}/series",
++                json={
++                    "title": "W",
++                    "starts_at": at(10),
++                    "ends_at": at(11),
++                    "attendees": 1,
++                    "occurrences": 3,
++                },
++                headers=owner.headers,
++            )
++        ).json()
++        response = await api.post(
++            f"/api/v1/bookings/{series['bookings'][1]['id']}/cancel?scope=following",
++            headers=owner.headers,
++        )
++        assert response.status_code == 200
++        mine = {
++            b["id"]: b
++            for b in (
++                await api.get(
++                    "/api/v1/bookings?include_cancelled=true", headers=owner.headers
++                )
++            ).json()
++        }
++        assert mine[series["bookings"][0]["id"]]["status"] == "active"
++        assert mine[series["bookings"][1]["id"]]["status"] == "cancelled"
++        assert mine[series["bookings"][2]["id"]]["status"] == "cancelled"
++        assert mine[series["bookings"][2]["id"]]["cancel_reason"] == "user"
++
++    async def test_cancel_twice_is_409_and_other_users_are_403(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        booking = (await book(api, owner, room["id"], at(10), at(11))).json()
++        assert (
++            await api.post(
++                f"/api/v1/bookings/{booking['id']}/cancel", headers=other.headers
++            )
++        ).status_code == 403
++        assert (
++            await api.post(
++                f"/api/v1/bookings/{booking['id']}/cancel", headers=owner.headers
++            )
++        ).status_code == 200
++        assert (
++            await api.post(
++                f"/api/v1/bookings/{booking['id']}/cancel", headers=owner.headers
++            )
++        ).status_code == 409
++
++    async def test_unknown_booking_is_404(self, api: AsyncClient, owner: Member):
++        response = await api.post(
++            "/api/v1/bookings/00000000-0000-4000-8000-000000000000/cancel",
++            headers=owner.headers,
++        )
++        assert response.status_code == 404
++
++
++class TestMyBookings:
++    async def test_lists_own_bookings_earliest_first_and_hides_cancelled(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        late = (await book(api, owner, room["id"], at(14), at(15))).json()
++        early = (await book(api, owner, room["id"], at(10), at(11))).json()
++        await book(api, other, room["id"], at(12), at(13))
++        await api.post(f"/api/v1/bookings/{late['id']}/cancel", headers=owner.headers)
++
++        visible = (await api.get("/api/v1/bookings", headers=owner.headers)).json()
++        assert [b["id"] for b in visible] == [early["id"]]
++        everything = (
++            await api.get(
++                "/api/v1/bookings?include_cancelled=true", headers=owner.headers
++            )
++        ).json()
++        assert [b["id"] for b in everything] == [early["id"], late["id"]]
+diff --git a/tests/integration/test_rooms_api.py b/tests/integration/test_rooms_api.py
+new file mode 100644
+index 0000000..1b9252f
+--- /dev/null
++++ b/tests/integration/test_rooms_api.py
+@@ -0,0 +1,305 @@
++from typing import Any
++
++from httpx import AsyncClient
++
++from tests.integration.conftest import Member, at, book, create_room
++
++
++class TestAuthentication:
++    async def test_missing_token_is_401(self, api: AsyncClient):
++        response = await api.get("/api/v1/rooms")
++        assert response.status_code == 401
++
++    async def test_invalid_token_is_401(self, api: AsyncClient):
++        response = await api.get(
++            "/api/v1/rooms", headers={"Authorization": "Bearer nope"}
++        )
++        assert response.status_code == 401
++
++    async def test_every_booking_endpoint_requires_a_token(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner)
++        assert (
++            await api.get(f"/api/v1/rooms/{room['id']}/availability?date=2030-06-10")
++        ).status_code == 401
++        assert (await api.get("/api/v1/bookings")).status_code == 401
++        assert (await api.get("/api/v1/waitlist")).status_code == 401
++        assert (
++            await api.get(
++                "/api/v1/rooms/free?starts_at=2030-06-10T10:00:00Z&ends_at=2030-06-10T11:00:00Z&attendees=1"
++            )
++        ).status_code == 401
++
++
++class TestCreateRoom:
++    async def test_creates_room_with_defaults(self, api: AsyncClient, owner: Member):
++        response = await api.post(
++            "/api/v1/rooms",
++            json={
++                "name": "  Atrium  ",
++                "timezone": "Europe/Berlin",
++                "opens_at": "09:00",
++                "closes_at": "17:30",
++                "capacity": 6,
++            },
++            headers=owner.headers,
++        )
++        assert response.status_code == 201
++        body = response.json()
++        assert body["name"] == "Atrium"
++        assert body["timezone"] == "Europe/Berlin"
++        assert body["opens_at"] == "09:00"
++        assert body["closes_at"] == "17:30"
++        assert body["open_days"] == [0, 1, 2, 3, 4, 5, 6]
++        assert body["capacity"] == 6
++        assert body["owner_id"] == str(owner.id)
++        assert "id" in body
++
++    async def test_name_is_unique_ignoring_case_and_surrounding_spaces(
++        self, api: AsyncClient, owner: Member
++    ):
++        await create_room(api, owner, name="Board Room")
++        response = await api.post(
++            "/api/v1/rooms",
++            json={
++                "name": " board ROOM ",
++                "timezone": "UTC",
++                "opens_at": "09:00",
++                "closes_at": "10:00",
++                "capacity": 2,
++            },
++            headers=owner.headers,
++        )
++        assert response.status_code == 409
++
++    async def test_invalid_room_definitions_are_422(
++        self, api: AsyncClient, owner: Member
++    ):
++        valid: dict[str, Any] = {
++            "name": "Lab",
++            "timezone": "Europe/Berlin",
++            "opens_at": "09:00",
++            "closes_at": "17:00",
++            "capacity": 4,
++        }
++        bad_values: list[dict[str, Any]] = [
++            {"name": "   "},
++            {"name": "x" * 101},
++            {"timezone": "Mars/Olympus"},
++            {"timezone": "Berlin"},
++            {"opens_at": "9:00"},
++            {"closes_at": "24:00"},
++            {"open_days": []},
++            {"open_days": [1, 1]},
++            {"open_days": [7]},
++            {"capacity": 0},
++        ]
++        for change in bad_values:
++            payload = {**valid, "name": f"Lab {len(str(change))}", **change}
++            response = await api.post(
++                "/api/v1/rooms", json=payload, headers=owner.headers
++            )
++            assert response.status_code == 422, change
++
++    async def test_list_is_ordered_by_name_ignoring_case(
++        self, api: AsyncClient, owner: Member
++    ):
++        for name in ["beta", "Alpha", "gamma"]:
++            await create_room(api, owner, name=name)
++        response = await api.get("/api/v1/rooms", headers=owner.headers)
++        assert [r["name"] for r in response.json()] == ["Alpha", "beta", "gamma"]
++
++
++class TestAvailability:
++    async def test_free_periods_exclude_bookings_and_closures(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner, opens_at="09:00", closes_at="17:00")
++        await book(api, owner, room["id"], at(7), at(8))  # 09:00-10:00 Berlin
++        closure = await api.post(
++            f"/api/v1/rooms/{room['id']}/closures",
++            json={"starts_at": at(13, 0), "ends_at": at(14, 0), "reason": "Cleaning"},
++            headers=owner.headers,
++        )
++        assert closure.status_code == 201
++        response = await api.get(
++            f"/api/v1/rooms/{room['id']}/availability?date=2030-06-10",
++            headers=owner.headers,
++        )
++        assert response.status_code == 200
++        body = response.json()
++        assert body["room_id"] == room["id"]
++        assert body["date"] == "2030-06-10"
++        # Room is 09:00-17:00 Berlin = 07:00-15:00 UTC; booked 07-08, closed 13-14.
++        assert [(f["starts_at"], f["ends_at"]) for f in body["free"]] == [
++            ("2030-06-10T08:00:00Z", "2030-06-10T13:00:00Z"),
++            ("2030-06-10T14:00:00Z", "2030-06-10T15:00:00Z"),
++        ]
++
++    async def test_empty_list_on_a_closed_day(self, api: AsyncClient, owner: Member):
++        room = await create_room(api, owner, open_days=[0])
++        response = await api.get(
++            f"/api/v1/rooms/{room['id']}/availability?date=2030-06-11",
++            headers=owner.headers,
++        )
++        assert response.json()["free"] == []
++
++    async def test_unknown_room_is_404(self, api: AsyncClient, owner: Member):
++        response = await api.get(
++            "/api/v1/rooms/00000000-0000-4000-8000-000000000000/availability?date=2030-06-10",
++            headers=owner.headers,
++        )
++        assert response.status_code == 404
++
++
++class TestFreeRooms:
++    async def test_lists_rooms_by_capacity_then_name_and_skips_unsuitable_ones(
++        self, api: AsyncClient, owner: Member
++    ):
++        big = await create_room(api, owner, name="Big", capacity=20)
++        small_b = await create_room(api, owner, name="bravo", capacity=4)
++        small_a = await create_room(api, owner, name="Alpha", capacity=4)
++        await create_room(api, owner, name="Tiny", capacity=2)
++        busy = await create_room(api, owner, name="Busy", capacity=8)
++        await book(api, owner, busy["id"], at(10), at(11))
++
++        start, end = at(10), at(11)
++        response = await api.get(
++            f"/api/v1/rooms/free?starts_at={start}&ends_at={end}&attendees=4",
++            headers=owner.headers,
++        )
++        assert response.status_code == 200
++        assert [r["id"] for r in response.json()] == [
++            small_a["id"],
++            small_b["id"],
++            big["id"],
++        ]
++
++    async def test_user_limit_is_ignored(self, api: AsyncClient, owner: Member):
++        room = await create_room(api, owner)
++        for hour in range(10, 16, 2):
++            assert (
++                await book(api, owner, room["id"], at(hour), at(hour + 1))
++            ).status_code == 201
++        response = await api.get(
++            f"/api/v1/rooms/free?starts_at={at(20)}&ends_at={at(21)}&attendees=1",
++            headers=owner.headers,
++        )
++        assert [r["id"] for r in response.json()] == [room["id"]]
++
++    async def test_invalid_query_is_422(self, api: AsyncClient, owner: Member):
++        response = await api.get(
++            "/api/v1/rooms/free?starts_at=2030-06-10T10:00:00&ends_at=2030-06-10T11:00:00&attendees=1",
++            headers=owner.headers,
++        )
++        assert response.status_code == 422
++
++
++class TestClosures:
++    async def test_owner_closure_cancels_overlapping_bookings_in_start_order(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        late = await book(api, other, room["id"], at(12), at(13))
++        early = await book(api, other, room["id"], at(10), at(11))
++        untouched = await book(api, other, room["id"], at(15), at(16))
++        closure = await api.post(
++            f"/api/v1/rooms/{room['id']}/closures",
++            json={"starts_at": at(9), "ends_at": at(12, 30), "reason": "Pipe burst"},
++            headers=owner.headers,
++        )
++        assert closure.status_code == 201
++        body = closure.json()
++        assert body["room_id"] == room["id"]
++        assert body["reason"] == "Pipe burst"
++        assert body["cancelled_bookings"] == [early.json()["id"], late.json()["id"]]
++
++        mine = (
++            await api.get(
++                "/api/v1/bookings?include_cancelled=true", headers=other.headers
++            )
++        ).json()
++        by_id = {b["id"]: b for b in mine}
++        assert by_id[early.json()["id"]]["status"] == "cancelled"
++        assert by_id[early.json()["id"]]["cancel_reason"] == "closure"
++        assert by_id[early.json()["id"]]["late_cancellation"] is False
++        assert by_id[untouched.json()["id"]]["status"] == "active"
++
++    async def test_only_the_owner_can_close_or_reopen(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        forbidden = await api.post(
++            f"/api/v1/rooms/{room['id']}/closures",
++            json={"starts_at": at(9), "ends_at": at(10), "reason": "Mine now"},
++            headers=other.headers,
++        )
++        assert forbidden.status_code == 403
++        closure = await api.post(
++            f"/api/v1/rooms/{room['id']}/closures",
++            json={"starts_at": at(9), "ends_at": at(10), "reason": "Maintenance"},
++            headers=owner.headers,
++        )
++        closure_id = closure.json()["id"]
++        assert (
++            await api.delete(f"/api/v1/closures/{closure_id}", headers=other.headers)
++        ).status_code == 403
++        assert (
++            await api.delete(f"/api/v1/closures/{closure_id}", headers=owner.headers)
++        ).status_code == 204
++
++    async def test_deleting_a_closure_reopens_the_room_and_cancellations_stay(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        booking = await book(api, other, room["id"], at(10), at(11))
++        closure = await api.post(
++            f"/api/v1/rooms/{room['id']}/closures",
++            json={"starts_at": at(9), "ends_at": at(12), "reason": "Event"},
++            headers=owner.headers,
++        )
++        await api.delete(
++            f"/api/v1/closures/{closure.json()['id']}", headers=owner.headers
++        )
++        free = await api.get(
++            f"/api/v1/rooms/{room['id']}/availability?date=2030-06-10",
++            headers=owner.headers,
++        )
++        # The 10-11 UTC booking was cancelled by the closure, so the whole day is free.
++        assert free.json()["free"] == [
++            {"starts_at": "2030-06-09T22:00:00Z", "ends_at": "2030-06-10T22:00:00Z"},
++        ]
++        mine = (
++            await api.get(
++                "/api/v1/bookings?include_cancelled=true", headers=other.headers
++            )
++        ).json()
++        assert [b for b in mine if b["id"] == booking.json()["id"]][0][
++            "status"
++        ] == "cancelled"
++
++    async def test_closure_must_end_in_the_future_and_after_it_starts(
++        self, api: AsyncClient, owner: Member
++    ):
++        room = await create_room(api, owner)
++        for starts, ends in [
++            (at(10), at(9)),
++            (at(10), at(10)),
++            ("2020-01-01T10:00:00Z", "2020-01-01T11:00:00Z"),
++        ]:
++            response = await api.post(
++                f"/api/v1/rooms/{room['id']}/closures",
++                json={"starts_at": starts, "ends_at": ends, "reason": "Nope"},
++                headers=owner.headers,
++            )
++            assert response.status_code == 422, (starts, ends)
++
++    async def test_reason_is_validated(self, api: AsyncClient, owner: Member):
++        room = await create_room(api, owner)
++        response = await api.post(
++            f"/api/v1/rooms/{room['id']}/closures",
++            json={"starts_at": at(9), "ends_at": at(10), "reason": "   "},
++            headers=owner.headers,
++        )
++        assert response.status_code == 422
+diff --git a/tests/integration/test_waitlist_api.py b/tests/integration/test_waitlist_api.py
+new file mode 100644
+index 0000000..e975473
+--- /dev/null
++++ b/tests/integration/test_waitlist_api.py
+@@ -0,0 +1,238 @@
++import asyncio
++
++from httpx import AsyncClient
++
++from tests.integration.conftest import Member, at, book, create_room
++
++
++async def join(
++    api: AsyncClient,
++    member: Member,
++    room_id: str,
++    starts: str,
++    ends: str,
++    attendees: int = 1,
++):  # type: ignore[no-untyped-def]
++    return await api.post(
++        f"/api/v1/rooms/{room_id}/waitlist",
++        json={
++            "title": "Wanted",
++            "starts_at": starts,
++            "ends_at": ends,
++            "attendees": attendees,
++        },
++        headers=member.headers,
++    )
++
++
++async def my_waitlist(api: AsyncClient, member: Member) -> dict[str, dict]:  # type: ignore[type-arg]
++    entries = (await api.get("/api/v1/waitlist", headers=member.headers)).json()
++    return {e["id"]: e for e in entries}
++
++
++class TestJoinWaitlist:
++    async def test_joins_when_the_time_is_taken(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        await book(api, owner, room["id"], at(10), at(11))
++        response = await join(api, other, room["id"], at(10), at(11), attendees=2)
++        assert response.status_code == 201
++        body = response.json()
++        assert body["room_id"] == room["id"]
++        assert body["user_id"] == str(other.id)
++        assert body["status"] == "waiting"
++        assert body["booking_id"] is None
++        assert body["attendees"] == 2
++        assert body["starts_at"] == "2030-06-10T10:00:00Z"
++
++    async def test_joining_a_free_time_is_409(self, api: AsyncClient, owner: Member):
++        room = await create_room(api, owner)
++        assert (await join(api, owner, room["id"], at(10), at(11))).status_code == 409
++
++    async def test_already_waiting_for_an_overlapping_time_is_409(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        await book(api, owner, room["id"], at(10), at(11))
++        assert (await join(api, other, room["id"], at(10), at(11))).status_code == 201
++        assert (
++            await join(api, other, room["id"], at(10, 30), at(11, 30))
++        ).status_code == 409
++
++    async def test_time_rules_and_capacity_apply(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner, capacity=2)
++        await book(api, owner, room["id"], at(10), at(11))
++        assert (
++            await join(api, other, room["id"], at(10), at(11), attendees=3)
++        ).status_code == 422
++        assert (
++            await join(api, other, room["id"], at(10, 5), at(11))
++        ).status_code == 422
++
++    async def test_limit_does_not_apply_to_waiting(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        for hour in (10, 12, 14):
++            assert (
++                await book(api, other, room["id"], at(hour), at(hour + 1))
++            ).status_code == 201
++        assert (await book(api, owner, room["id"], at(10), at(11))).status_code == 409
++        assert (await join(api, owner, room["id"], at(10), at(11))).status_code == 201
++
++
++class TestLeaveAndList:
++    async def test_list_shows_own_entries_oldest_first_whatever_the_status(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        await book(api, owner, room["id"], at(10), at(11))
++        await book(api, owner, room["id"], at(12), at(13))
++        first = (await join(api, other, room["id"], at(10), at(11))).json()
++        second = (await join(api, other, room["id"], at(12), at(13))).json()
++        await api.delete(f"/api/v1/waitlist/{first['id']}", headers=other.headers)
++        await join(
++            api, owner, room["id"], at(12), at(13)
++        )  # someone else's entry is not listed
++
++        entries = (await api.get("/api/v1/waitlist", headers=other.headers)).json()
++        assert [e["id"] for e in entries] == [first["id"], second["id"]]
++        assert [e["status"] for e in entries] == ["left", "waiting"]
++
++    async def test_leave_sets_left_and_is_not_repeatable(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        await book(api, owner, room["id"], at(10), at(11))
++        entry = (await join(api, other, room["id"], at(10), at(11))).json()
++        assert (
++            await api.delete(f"/api/v1/waitlist/{entry['id']}", headers=owner.headers)
++        ).status_code == 403
++        assert (
++            await api.delete(f"/api/v1/waitlist/{entry['id']}", headers=other.headers)
++        ).status_code == 204
++        assert (
++            await api.delete(f"/api/v1/waitlist/{entry['id']}", headers=other.headers)
++        ).status_code == 409
++        assert (
++            await api.delete(
++                "/api/v1/waitlist/00000000-0000-4000-8000-000000000000",
++                headers=other.headers,
++            )
++        ).status_code == 404
++
++
++class TestPromotion:
++    async def test_cancelling_books_the_oldest_waiting_entry_before_the_response(
++        self, api: AsyncClient, owner: Member, other: Member, make_member
++    ):  # type: ignore[no-untyped-def]
++        room = await create_room(api, owner)
++        booking = (await book(api, owner, room["id"], at(10), at(11))).json()
++        entry = (await join(api, other, room["id"], at(10), at(11))).json()
++
++        await api.post(
++            f"/api/v1/bookings/{booking['id']}/cancel", headers=owner.headers
++        )
++
++        entries = await my_waitlist(api, other)
++        assert entries[entry["id"]]["status"] == "booked"
++        booking_id = entries[entry["id"]]["booking_id"]
++        assert booking_id is not None
++        mine = (await api.get("/api/v1/bookings", headers=other.headers)).json()
++        assert [(b["id"], b["status"], b["starts_at"]) for b in mine] == [
++            (booking_id, "active", "2030-06-10T10:00:00Z")
++        ]
++
++    async def test_entry_that_cannot_be_booked_keeps_waiting_and_does_not_block_others(
++        self, api: AsyncClient, owner: Member, other: Member, make_member
++    ):  # type: ignore[no-untyped-def]
++        room = await create_room(api, owner)
++        booking = (await book(api, owner, room["id"], at(10), at(11))).json()
++        # `limited` already has three upcoming bookings in another room.
++        limited = await make_member()
++        other_room = await create_room(api, owner)
++        for hour in (10, 12, 14):
++            assert (
++                await book(api, limited, other_room["id"], at(hour), at(hour + 1))
++            ).status_code == 201
++        blocked = (await join(api, limited, room["id"], at(10), at(11))).json()
++        ready = (await join(api, other, room["id"], at(10), at(11))).json()
++
++        await api.post(
++            f"/api/v1/bookings/{booking['id']}/cancel", headers=owner.headers
++        )
++
++        entries = await my_waitlist(api, limited)
++        assert entries[blocked["id"]]["status"] == "waiting"
++        assert (await my_waitlist(api, other))[ready["id"]]["status"] == "booked"
++
++    async def test_moving_a_booking_away_frees_its_old_time(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        booking = (await book(api, owner, room["id"], at(10), at(11))).json()
++        entry = (await join(api, other, room["id"], at(10), at(11))).json()
++        response = await api.patch(
++            f"/api/v1/bookings/{booking['id']}",
++            json={"starts_at": at(15)},
++            headers=owner.headers,
++        )
++        assert response.status_code == 200
++        assert (await my_waitlist(api, other))[entry["id"]]["status"] == "booked"
++
++    async def test_deleting_a_closure_books_waiting_entries(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        closure = (
++            await api.post(
++                f"/api/v1/rooms/{room['id']}/closures",
++                json={"starts_at": at(10), "ends_at": at(11), "reason": "Repairs"},
++                headers=owner.headers,
++            )
++        ).json()
++        entry = (await join(api, other, room["id"], at(10), at(11))).json()
++        await api.delete(f"/api/v1/closures/{closure['id']}", headers=owner.headers)
++        assert (await my_waitlist(api, other))[entry["id"]]["status"] == "booked"
++
++    async def test_a_closure_leaves_waiting_entries_inside_it_waiting(
++        self, api: AsyncClient, owner: Member, other: Member
++    ):
++        room = await create_room(api, owner)
++        booking = (await book(api, owner, room["id"], at(10), at(11))).json()
++        entry = (await join(api, other, room["id"], at(10), at(11))).json()
++        await api.post(
++            f"/api/v1/rooms/{room['id']}/closures",
++            json={"starts_at": at(9), "ends_at": at(12), "reason": "Closed"},
++            headers=owner.headers,
++        )
++        await api.post(
++            f"/api/v1/bookings/{booking['id']}/cancel", headers=owner.headers
++        )
++        assert (await my_waitlist(api, other))[entry["id"]]["status"] == "waiting"
++
++
++class TestSimultaneousRequests:
++    async def test_only_one_of_several_simultaneous_bookings_gets_the_time(
++        self, api: AsyncClient, owner: Member, make_member
++    ):  # type: ignore[no-untyped-def]
++        room = await create_room(api, owner)
++        members = [await make_member() for _ in range(5)]
++        responses = await asyncio.gather(
++            *(book(api, m, room["id"], at(10), at(11)) for m in members)
++        )
++        statuses = sorted(r.status_code for r in responses)
++        assert statuses == [201, 409, 409, 409, 409]
++
++    async def test_one_user_cannot_exceed_the_limit_with_simultaneous_requests(
++        self, api: AsyncClient, owner: Member, make_member
++    ):  # type: ignore[no-untyped-def]
++        user = await make_member()
++        rooms = [await create_room(api, owner) for _ in range(5)]
++        responses = await asyncio.gather(
++            *(book(api, user, r["id"], at(10), at(11)) for r in rooms)
++        )
++        assert sorted(r.status_code for r in responses) == [201, 201, 201, 409, 409]
+diff --git a/tests/unit/test_scheduling.py b/tests/unit/test_scheduling.py
+new file mode 100644
+index 0000000..3867159
+--- /dev/null
++++ b/tests/unit/test_scheduling.py
+@@ -0,0 +1,162 @@
++from datetime import UTC, date, datetime, time, timedelta
++from zoneinfo import ZoneInfo
++
++import pytest
++
++from src.core.booking_errors import RuleViolationError
++from src.services.scheduling import (
++    Period,
++    Schedule,
++    check_booking_times,
++    free_intervals,
++    local_to_utc,
++    series_start,
++)
++
++BERLIN = ZoneInfo("Europe/Berlin")
++NOW = datetime(2030, 1, 1, tzinfo=UTC)
++
++
++def everyday(opens: str, closes: str, tz: ZoneInfo = BERLIN) -> Schedule:
++    return Schedule(
++        tz=tz,
++        opens_at=time.fromisoformat(opens),
++        closes_at=time.fromisoformat(closes),
++        open_days=frozenset(range(7)),
++    )
++
++
++def utc(*args: int) -> datetime:
++    return datetime(*args, tzinfo=UTC)
++
++
++class TestDaylightSaving:
++    def test_skipped_local_time_uses_offset_from_before_the_change(self):
++        # 2031-03-30: clocks go 02:00 -> 03:00 in Berlin. 02:30 does not exist.
++        assert local_to_utc(datetime(2031, 3, 30, 2, 30), BERLIN) == utc(
++            2031, 3, 30, 1, 30
++        )
++
++    def test_repeated_local_time_takes_the_first_occurrence(self):
++        # 2031-10-26: clocks go 03:00 -> 02:00 in Berlin. 02:30 happens twice.
++        assert local_to_utc(datetime(2031, 10, 26, 2, 30), BERLIN) == utc(
++            2031, 10, 26, 0, 30
++        )
++
++    def test_weekly_series_keeps_the_local_wall_clock_time(self):
++        first = utc(2031, 3, 20, 9, 0)  # 10:00 CET
++        second = series_start(everyday("08:00", "18:00"), first, 1)
++        third = series_start(everyday("08:00", "18:00"), first, 2)
++        assert second == utc(2031, 3, 27, 9, 0)  # still 10:00 CET
++        assert third == utc(2031, 4, 3, 8, 0)  # 10:00 CEST after the change
++
++    def test_period_on_a_spring_forward_day_opens_at_the_right_instant(self):
++        schedule = everyday("02:30", "05:00")
++        period = schedule.period_on(date(2031, 3, 30))
++        assert period == Period(utc(2031, 3, 30, 1, 30), utc(2031, 3, 30, 3, 0))
++
++
++class TestOpeningPeriods:
++    def test_closing_not_later_than_opening_is_the_following_day(self):
++        schedule = Schedule(BERLIN, time(20, 0), time(8, 0), frozenset({4}))
++        friday = date(2031, 1, 3)  # a Friday in 2031
++        assert friday.weekday() == 4
++        period = schedule.period_on(friday)
++        assert period is not None
++        assert period.ends_at - period.starts_at == timedelta(hours=12)
++
++    def test_equal_opening_and_closing_means_24_hours(self):
++        schedule = everyday("09:00", "09:00")
++        period = schedule.period_on(date(2030, 6, 10))
++        assert period is not None
++        assert period.ends_at - period.starts_at == timedelta(hours=24)
++
++    def test_no_period_on_a_closed_day(self):
++        schedule = Schedule(BERLIN, time(9, 0), time(17, 0), frozenset({0}))
++        assert schedule.period_on(date(2030, 6, 11)) is None  # a Tuesday
++
++    def test_overnight_period_contains_booking_after_midnight(self):
++        schedule = Schedule(BERLIN, time(20, 0), time(2, 0), frozenset(range(7)))
++        # 00:30 Berlin on 2030-06-11 belongs to the period that opened on 06-10.
++        inside = schedule.period_containing(
++            utc(2030, 6, 10, 22, 30), utc(2030, 6, 10, 23, 0)
++        )
++        assert inside is not None
++        # The same period closes at 02:00 Berlin (00:00 UTC), so 02:30 is outside.
++        assert (
++            schedule.period_containing(
++                utc(2030, 6, 10, 22, 30), utc(2030, 6, 11, 0, 30)
++            )
++            is None
++        )
++
++    def test_booking_crossing_closing_time_is_rejected(self):
++        schedule = everyday("09:00", "17:00")
++        with pytest.raises(RuleViolationError):
++            check_booking_times(
++                schedule, utc(2030, 6, 10, 15, 0), utc(2030, 6, 10, 17, 15), NOW
++            )
++
++    def test_start_and_end_exactly_at_opening_and_closing_are_allowed(self):
++        schedule = everyday("09:00", "17:00")
++        # 09:00 Berlin is 07:00 UTC; 17:00 Berlin is 15:00 UTC.
++        check_booking_times(
++            schedule, utc(2030, 6, 10, 7, 0), utc(2030, 6, 10, 11, 0), NOW
++        )
++        check_booking_times(
++            schedule, utc(2030, 6, 10, 13, 0), utc(2030, 6, 10, 15, 0), NOW
++        )
++
++
++class TestBookingTimeRules:
++    schedule = everyday("00:00", "00:00")
++
++    @pytest.mark.parametrize(
++        "start,end",
++        [
++            (
++                datetime(2029, 12, 31, 10, 0, tzinfo=UTC),
++                datetime(2029, 12, 31, 11, 0, tzinfo=UTC),
++            ),
++            (utc(2030, 6, 10, 10, 0), utc(2030, 6, 10, 10, 10)),  # 10 minutes
++            (utc(2030, 6, 10, 10, 0), utc(2030, 6, 10, 14, 15)),  # over 4 hours
++            (utc(2030, 6, 10, 10, 7), utc(2030, 6, 10, 11, 7)),  # not a quarter hour
++            (utc(2030, 6, 10, 10, 0, 1), utc(2030, 6, 10, 10, 30)),  # has seconds
++        ],
++    )
++    def test_rule_violations(self, start, end):
++        with pytest.raises(RuleViolationError):
++            check_booking_times(self.schedule, start, end, NOW)
++
++    def test_quarter_hour_and_length_limits_are_inclusive(self):
++        check_booking_times(
++            self.schedule, utc(2030, 6, 10, 10, 0), utc(2030, 6, 10, 10, 15), NOW
++        )
++        check_booking_times(
++            self.schedule, utc(2030, 6, 10, 10, 0), utc(2030, 6, 10, 14, 0), NOW
++        )
++
++
++class TestFreeIntervals:
++    PERIOD = Period(utc(2030, 6, 10, 9, 0), utc(2030, 6, 10, 17, 0))
++
++    def test_no_busy_time_gives_the_whole_period(self):
++        assert free_intervals(self.PERIOD, []) == [
++            (self.PERIOD.starts_at, self.PERIOD.ends_at)
++        ]
++
++    def test_touching_busy_intervals_leave_no_empty_gap(self):
++        busy = [
++            (utc(2030, 6, 10, 10, 0), utc(2030, 6, 10, 11, 0)),
++            (utc(2030, 6, 10, 11, 0), utc(2030, 6, 10, 12, 0)),
++        ]
++        assert free_intervals(self.PERIOD, busy) == [
++            (utc(2030, 6, 10, 9, 0), utc(2030, 6, 10, 10, 0)),
++            (utc(2030, 6, 10, 12, 0), utc(2030, 6, 10, 17, 0)),
++        ]
++
++    def test_busy_time_outside_the_period_is_ignored(self):
++        busy = [(utc(2030, 6, 10, 6, 0), utc(2030, 6, 10, 8, 0))]
++        assert free_intervals(self.PERIOD, busy) == [
++            (self.PERIOD.starts_at, self.PERIOD.ends_at)
++        ]
