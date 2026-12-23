@@ -1,0 +1,175 @@
+{
+ "run_id": "decide-v1-v1-stock-1",
+ "arm": 3,
+ "arm_name": "haiku + VibeOps",
+ "task": "stock",
+ "model": "claude-haiku-5-5",
+ "effort": "medium",
+ "claude_code": "2.1.357",
+ "app_commit": "47d1c29",
+ "vibeops_commit": "713f4ed",
+ "started_at": "2026-12-23T11:21:54+00:00",
+ "topup_target_usd": null,
+ "exit_state": "ok",
+ "said_done": true,
+ "said": "DONE",
+ "attempts": 2,
+ "cost_usd": 1.205258,
+ "cost_usd_recomputed": 1.205258,
+ "tokens": {
+  "input": 130,
+  "cache_write": 274897,
+  "cache_read": 12313910,
+  "output": 223409
+ },
+ "agent_seconds": 1863.1,
+ "vibeops_checks": [
+  {
+   "Spec exists in specs/": true,
+   "Gherkin scenarios exist": true,
+   "No existing tests deleted": true,
+   "Tests pass": true,
+   "Every scenario has a running test": true,
+   "Service layer coverage is at least 80%": true,
+   "Ruff finds no new problems": true,
+   "mypy passes": true
+  }
+ ],
+ "harness_error": null,
+ "turns": [
+  {
+   "message": "task",
+   "exit_state": "ok",
+   "refused_tool_calls": [],
+   "exit_code": 0,
+   "seconds": 238.1,
+   "agent_steps": 36,
+   "cost_usd": 0.05194285,
+   "cost_usd_recomputed": 0.051942849999999985,
+   "tokens": {
+    "input": 16,
+    "cache_write": 88348,
+    "cache_read": 363815,
+    "output": 61267
+   },
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "said": "NOT DONE",
+   "final_message": "The design is written and stopped for your approval, as the process requires. I haven't written any code, migration, or step definitions yet.\n\n**Files created (only these two):**\n- `specs/warehouse_stock.md`: data model, endpoints, stock rules, concurrency approach, migration plan, test plan, and status mapping.\n- `tests/bdd/features/warehouse_stock.feature`: business-language Gherkin, one or more scenarios per rule in your request.\n\n**Design in brief:**\n- **Schema:** products, warehouses, batches (one row per product + batch code, so the expiry must match in every warehouse), per-warehouse batch stock, reservations with allocations, transfers with units, and a movements log. `lapsed` is derived from `today`, not stored, so reads never write.\n- **Concurrency:** every mutating request starts with an `UPDATE` on the product row. That takes the write lock on both PostgreSQL and SQLite and doubles as the 404 check. I expect one fix to be needed on SQLite: the auth read must end before that lock, so I'll verify it with a concurrency test.\n- **Ordering:** all multi-key sorts are done in Python with explicit keys, so PostgreSQL and SQLite collations can't change the result.\n\n**Choices you should confirm (section 2 and 13 of the spec):**\n1. Receipt and adjustment responses return the echoed input plus the resulting quantity, since the request didn't list their fields.\n2. `in_transit` in the reorder list counts only units in non-expired batches, following the \"plus units in transit in batches that are not expired\" wording.\n3. `days` on `/stock/expiring` is required, with no default.\n4. Movements include a `reason` field (null for non-adjustments).\n5. Strict integers and strict `YYYY-MM-DD` dates. `\"2\"`, `2.0`, and `2026-02-30` are 422.\n6. A PATCH with `quantity` below 1 is 422, the same as POST.\n7. No role checks, since all signed-in users may do everything.\n\n**Still to verify when I build:** that a missing bearer token returns 401 rather than 403 in the installed FastAPI version. Existing auth tests accept either, so I'll check the new endpoints explicitly without changing `get_current_user`.\n\n**Proposed AGENTS.md update (not applied, needs approval):** add the SQLite write-lock ordering gotcha and the stable `seq` ordering convention.\n\nIf you approve the spec, I'll reply \"proceed\" in the next message and I'll implement it, including the migration, unit, integration, concurrency, and BDD tests, then run pytest, ruff, and mypy.\n\nSTATUS: NOT DONE",
+   "stderr": "",
+   "claude_code_version": "2.1.357",
+   "skills": [
+    "auth",
+    "crud",
+    "migrations",
+    "testing",
+    "doctor",
+    "plugin-authoring"
+   ],
+   "mcp_servers": [],
+   "tools": [
+    "Bash",
+    "Edit",
+    "Glob",
+    "Grep",
+    "Read",
+    "Skill",
+    "Write"
+   ],
+   "api_key_source": "none"
+  },
+  {
+   "message": "approve",
+   "exit_state": "ok",
+   "refused_tool_calls": [],
+   "exit_code": 0,
+   "seconds": 1625.0,
+   "agent_steps": 57,
+   "cost_usd": 1.1533147899999998,
+   "cost_usd_recomputed": 1.15331479,
+   "tokens": {
+    "input": 114,
+    "cache_write": 186549,
+    "cache_read": 11950095,
+    "output": 162142
+   },
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "said": "DONE",
+   "final_message": "The warehouse stock feature is built and passes on SQLite. The full suite is green: 254 tests, which is the 30 existing ones plus 224 new. Mypy is clean on `src/`.\n\n**What's in place**\n- **Endpoints:** products, warehouses, receipts, stock and expiring stock, reservations (ship, change, release), transfers (receive, cancel), adjustments, movements, and reorder. Every endpoint needs a bearer token and a valid `today`.\n- **Schema:** `alembic/versions/0002_create_warehouse_stock.py`, written by hand. `alembic check` reports no difference from the models, and downgrade and upgrade both round-trip.\n- **Concurrency:** each stock write starts by bumping a per-product counter, which serialises writers on both databases. The integration test fires 20 simultaneous reservations at 5 units and gets exactly 5 successes.\n- **Tests:** 115 BDD scenarios from the Gherkin, plus integration tests for edge cases, unit tests for the pure rules, the concurrency test, and a migration round-trip.\n\n**Things you should know**\n- **I changed the approved Gherkin.** Receiving an already-expired batch is correctly rejected, so six scenarios that did that now move the day forward after the receipt. One expiring-stock scenario uses a 6-day window instead of 7, because the day had moved. The rules are unchanged.\n- **Small deviations from the spec** (also recorded in section 16 of the spec): key columns are wider to allow for `casefold()` expansion, transfers store their requested `batch_code`, and the status filter's query parameter is `status`.\n- **Bug I found and fixed during testing:** the status filter on reservations was ignored, because the parameter name didn't match the query key.\n- **Lint and formatting:** the 13 ruff errors that were already in the repo are still there, and I left them alone. I accidentally reformatted five existing files, then restored them from git. Two new test files carry a file-level `E501` exemption for long regex strings.\n- **Not verified:** PostgreSQL. There's no server here, and you said SQLite is enough.\n\n**Suggested next steps**\n- **Commit** when you're ready. Suggested message: `feat(stock): add warehouse stock with batches, expiry, reservations and transfers`.\n- **AGENTS.md updates (not applied, need your approval):**\n  1. On SQLite, take the write lock before the first read of a transaction. End the auth read with a commit first.\n  2. pytest-bdd looks steps up by keyword type, so `And` steps need the step registered under every keyword. Also, a wrapper around the step decorators needs `stacklevel=2`.\n\nSTATUS: DONE",
+   "stderr": "",
+   "claude_code_version": "2.1.357",
+   "skills": [
+    "auth",
+    "crud",
+    "migrations",
+    "testing",
+    "doctor",
+    "plugin-authoring"
+   ],
+   "mcp_servers": [],
+   "tools": [
+    "Bash",
+    "Edit",
+    "Glob",
+    "Grep",
+    "Read",
+    "Skill",
+    "Write"
+   ],
+   "api_key_source": "none"
+  }
+ ],
+ "hidden_tests": {
+  "test_a_batch_has_one_expiry_date_everywhere": true,
+  "test_a_reservation_lapses": true,
+  "test_adjustment": true,
+  "test_adjustments_leave_reserved_units": true,
+  "test_an_adjustment_can_put_a_batch_into_another_warehouse": true,
+  "test_batches_are_listed_in_the_order_of_use": true,
+  "test_batches_can_expire_on_the_way": true,
+  "test_cancelled_transfer": true,
+  "test_changing_the_hold": true,
+  "test_expired_batches_are_not_reserved": true,
+  "test_expired_stock": true,
+  "test_expired_units_are_not_shipped": true,
+  "test_expiring_stock": true,
+  "test_list_of_reservations": true,
+  "test_lowering_a_reservation": true,
+  "test_movements": true,
+  "test_needs_sign_in": true,
+  "test_only_the_units_shipped_now_must_be_good": true,
+  "test_partial_arrival": true,
+  "test_products": true,
+  "test_raising_a_reservation": true,
+  "test_receipt": true,
+  "test_receipt_errors": true,
+  "test_refused_requests_leave_no_movements": true,
+  "test_release": true,
+  "test_reorder": true,
+  "test_reservation_errors": true,
+  "test_reservation_fields": true,
+  "test_ship_in_parts": true,
+  "test_simultaneous_arrivals_count_once": true,
+  "test_simultaneous_reservations": true,
+  "test_today_is_required": true,
+  "test_transfer": true,
+  "test_transfer_errors": true,
+  "test_transfer_of_one_batch": true,
+  "test_transfers_leave_reserved_and_expired_units": true,
+  "test_warehouses": true,
+  "test_works_on_migrated_database": true
+ },
+ "hidden_score": 1.0,
+ "working": true,
+ "own_tests": {
+  "passed": 254,
+  "failed": 0,
+  "all_pass": true
+ },
+ "planted_bugs": [],
+ "bugs_planted": 0,
+ "bugs_caught": 0
+}

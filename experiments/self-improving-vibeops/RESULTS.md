@@ -1,38 +1,39 @@
-# Can VibeOps improve itself? Results so far
+# Can VibeOps improve itself? Results
 
-**As of 11:30 UTC on 2026-12-23: no answer yet.** The starting rules are measured and the first rule change is in its deciding test. Nothing here shows that the loop improves VibeOps.
+**The loop found no improvement.** It tested one rule change. Claude Haiku built 6 of 12 features that fully work, the same as with the current rules, so the change was dropped. The $40 limit then left too little to test a second change. One failed change doesn't show that a loop like this can't work.
 
-## What is known
+| 12 runs each | Current rules | Change 1 |
+|---|---|---|
+| Fully working features | 6 | 6 |
+| Said done but not working | 6 | 5 |
+| Hidden score | 96.4% | 97.4% |
+| Cost per run | $0.99 | $1.13 |
+| Cost per working feature | $1.98 | $2.26 |
+| Minutes per run | 27 | 32 |
 
-**Claude Haiku with today's VibeOps rules builds 6 of 12 features that fully work, and it said "done" on each of the 6 that don't.** All 12 passed their own tests. So the rules have room to improve, and the thing to fix is confidence in tests that miss what was asked.
+"Fully working" means every hidden test passes. Costs are at list price. The change needed at least 9 working features to go on. Runs that hit the 40 minute limit for one turn are counted: one with the current rules, one with change 1.
 
-| Stage | Rules | Tasks | Runs | Fully working | Said done, not working | Hidden score | Cost per run | Minutes |
-|---|---|---|---|---|---|---|---|---|
-| Baseline | current | decision | 12 | 6 | 6 | 96.4% | $0.99 | 27 |
-| Set-up check | current | tuning | 3 | 1 | 2 | 97.0% | $1.04 | 34 |
-| Screen | change 1 | tuning | 3 | 1 | 1 | 98.4% | $1.12 | 39 |
-| Decision | change 1 | decision | 12 | running | | | | |
+## The change
 
-- "Fully working" means every hidden test passes. Costs are at list price; $18.36 of the $40 limit is spent.
-- The two halves of the baseline are equal (3 of 6 each), so the planned "too noisy" stop does not apply.
-- One baseline run and one screen run hit the 40 minute limit. They are counted.
+After building, reread the original request sentence by sentence, name the test that proves each rule, and write the missing ones. The reason: Haiku checked its work against its own spec, so a rule the spec left out was lost.
 
-## The change being tested
+**Haiku probably didn't follow it.** In the three practice runs with the change, no message or command shows it doing this step. Its reasoning isn't recorded, so this is not certain. Two of the three still broke a rule that the request states.
 
-After the feature is built, reread the original request sentence by sentence, name the test that proves each rule, and write the missing ones. The current rules check the work against the agent's own spec, so a rule the spec leaves out is lost. The reason and every attempt are in [`log.md`](log.md).
+## What we learned
 
-It is kept only if it has at least 3 more working features of 12 and no more false claims, and then holds up in 12 more runs.
+- **Haiku's own tests don't tell you whether a feature works.** With the current rules, all 6 runs that failed had passed their own tests and the VibeOps checks, and all 6 said they were done.
+- **The next thing to try is a check, not advice.** For example: Haiku writes a table that links each sentence of the request to a test, and the VibeOps checks send the work back if a sentence has no test. This is an idea, not a result.
 
 ## What needs review
 
 - **The hidden tests await Natu's review.** Agents wrote them and no person has checked them.
-- An independent check found that 3 of 39 tests for one decision task ask for something the request doesn't state. Without them the baseline is 7 of 12. The planned tests still decide, and both counts will be shown.
+- An independent check found that 3 of 39 tests for one decision task ask for something the request doesn't state. Without them the count is 7 of 12 for both, so the conclusion is the same.
 
 ## What this can't show
 
-- **Small gains.** With 12 runs against 12, a useless change passes the first decision about 1 time in 7. A real gain below about 25 points will mostly be missed.
-- **A final claim** needs the held-out tasks, which nobody has run. They are used once, and only if a change is kept.
-- **The money may run out first.** Runs cost about twice what was expected, so the $40 limit may not cover a full confirmation of change 1.
+- **Small gains or losses.** With 12 runs against 12, a real difference below about 25 points will mostly be missed.
+- **That the loop can't work.** It had money for one change. The $40 limit was my choice, and runs cost about twice what I expected.
+- **Anything on the held-out tasks.** They are for a kept change only, so nobody has run them. They can still be used.
 - Whether any of this holds for other models, other code or a person reviewing the spec.
 
-The plan, written before the first run, is in [`README.md`](README.md).
+All 30 runs cost $31.93, including 6 practice runs that count in no comparison. Every attempt is in [`log.md`](log.md), and the plan written before the first run is in [`README.md`](README.md).

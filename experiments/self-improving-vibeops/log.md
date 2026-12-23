@@ -42,4 +42,27 @@ The spec becomes the measure of success, and what it leaves out is lost. The rul
 
 **Screen** (3 runs, tuning set): passed. 1 of 3 works, 1 false claim, $1.12 and 39 minutes per run, against 1 of 3, 2 false claims, $1.04 and 34 minutes for v0 in the set-up check. One run hit the 40 minute limit; two would have dropped the change. Three runs say nothing about whether it helps.
 
-**Decision** (12 runs): started 11:22 UTC on 2026-12-23.
+**Decision** (12 runs, decision set): **dropped.** 6 of 12 work, the same as the current rules. It needed 9.
+
+| | Current rules | Change 1 |
+|---|---|---|
+| Fully working | 6 of 12 | 6 of 12 |
+| Without the 3 unfair tests | 7 of 12 | 7 of 12 |
+| False claims | 6 | 5 |
+| Hidden score | 96.4% | 97.4% |
+| Cost per run | $0.99 | $1.13 |
+| Minutes per run | 27 | 32 |
+
+| Task | Run 1 | Run 2 | Run 3 | Run 4 |
+|---|---|---|---|---|
+| tickets | no | no | no (time limit) | no |
+| stock | works | works | no | works |
+| quizzes | works | works | no | works |
+
+The VibeOps checks sent work back in 2 of the 12 runs (never in the baseline).
+
+**Did Haiku follow the new step?** The rule was in the workspace of all 15 runs of change 1 and in none of the baseline's. In the three tuning runs, the only ones I may read, no message or command shows Haiku rereading the request after building, or naming a test for each rule. Its reasoning isn't recorded, so I can't rule out that it did so silently. Two of the three still failed on a rule the request states, one of them the folder deletion that was a reason for the change.
+
+## The loop ends here
+
+$31.93 of the $40 is spent. Another change needs about $17 (screen and decision), so the money rule stops the loop after one change. No change was kept, so the held-out tasks stay unused, as planned.
