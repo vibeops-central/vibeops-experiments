@@ -14,6 +14,11 @@ DRAWS = 10_000
 
 def load(names: list[str]) -> list[dict]:
     runs = [json.loads(p.read_text()) for n in names for p in sorted((c.RUNS / n).glob("*/run.json"))]
+    # A finished run is scored a few minutes later; until then it has neither a score nor an error.
+    waiting = [r["run_id"] for r in runs if "hidden_score" not in r and not r.get("scoring_error")]
+    if waiting:
+        print(f"NOT SCORED YET, LEFT OUT: {waiting}\n")
+        runs = [r for r in runs if r["run_id"] not in waiting]
     for r in runs:
         r.setdefault("hidden_score", 0.0)
         r.setdefault("working", False)
