@@ -162,3 +162,5 @@ The runner was started with `gradflo new` (gradflo `07b0e06`, `classification` t
 **A failure that was left as it is.** In `002-trial-harder-08` (Haiku, `rooms_v2`) six hidden tests fail for one reason: the code expects `scope` for rescheduling in the query string. The task lists it with the body fields, and mentions a query parameter only for cancelling. The rest of its rescheduling logic looks right. The failure counts, but the results are also reported without it.
 
 **2026-12-22, last run of the second trial: lower spending limit.** Run 07 (Sonnet, `rooms_v2`) was held back because its $2.50 limit could have passed the $10 cap by $0.16. It ran last, with a limit of $2.30. It cost $0.60, so the limit had no effect.
+
+**2026-12-23, first start of the Haiku-only experiment discarded.** The runner was stopped by hand within its first minute and restarted, because the first command would have been cut off after two hours. The six runs that had just begun had produced no finished message or score. They cost about $0.03, which is not counted in the $25.
