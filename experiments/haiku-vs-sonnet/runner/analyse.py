@@ -81,7 +81,10 @@ def difference(runs, a, b, key="hidden_score"):
 
 def false_done(runs):
     for r in runs:
-        r["false_done"] = float(r["said_done"] and not r["working"])
+        # The reply to "proceed" often has no status line, so the last one given in any message counts.
+        said = [t["said"] for t in r["turns"] if t["said"]]
+        r["claimed"] = said[-1] if said else None
+        r["false_done"] = float(r["claimed"] == "DONE" and not r["working"])
     return runs
 
 

@@ -164,3 +164,5 @@ The runner was started with `gradflo new` (gradflo `07b0e06`, `classification` t
 **2026-12-22, last run of the second trial: lower spending limit.** Run 07 (Sonnet, `rooms_v2`) was held back because its $2.50 limit could have passed the $10 cap by $0.16. It ran last, with a limit of $2.30. It cost $0.60, so the limit had no effect.
 
 **2026-12-23, first start of the Haiku-only experiment discarded.** The runner was stopped by hand within its first minute and restarted, because the first command would have been cut off after two hours. The six runs that had just begun had produced no finished message or score. They cost about $0.03, which is not counted in the $25.
+
+**2026-12-23, how "said it was done" is counted, after 4 of the 36 runs (one of them arm 3).** The first arm 3 run ended without a status line, because the `proceed` message does not ask for one. Counting that as "did not say done" would flatter VibeOps. So the last `STATUS` line given in any message of a run counts, for every arm.
