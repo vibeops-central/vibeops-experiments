@@ -64,6 +64,7 @@ class Candidate:
     def __init__(self, root: Path, model: str, budget: float):
         self.root, self.model, self.budget = root, model, budget
         self.session = None
+        self.before = 0.0  # spent in earlier conversations
         self.started = time.monotonic()
         self.turns: list[dict] = []
         self.transcript = root.parent / f"{root.name}.jsonl"
@@ -73,13 +74,16 @@ class Candidate:
     def cost(self) -> float:
         return sum(t["cost_usd"] for t in self.turns)
 
+    def new_conversation(self) -> None:
+        self.session, self.before = None, self.cost
+
     def say(self, kind: str, text: str) -> dict:
         """Send one message, wait for the candidate to stop, record what happened."""
         left = c.RUN_TIMEOUT - (time.monotonic() - self.started)
         argv = ["-p", "--output-format", "stream-json", "--verbose",
                 "--model", self.model, "--effort", c.EFFORT, "--tools", c.TOOLS,
                 "--setting-sources", "project", "--strict-mcp-config",
-                "--max-budget-usd", f"{self.budget:.2f}"]  # compared with the whole conversation
+                "--max-budget-usd", f"{self.budget - self.before:.2f}"]  # compared with the whole conversation
         argv += ["--resume", self.session] if self.session else ["--session-id", str(uuid.uuid4())]
         log = self.root.parent / f"{self.root.name}.turn{len(self.turns) + 1}.jsonl"
         code, secs = sandbox.run_claude(self.root, argv, text, log,
@@ -102,7 +106,7 @@ class Candidate:
         # The total covers the whole conversation, so take off what earlier messages cost.
         usd = result.get("total_cost_usd")
         if usd is not None:
-            usd -= self.cost
+            usd -= self.cost - self.before
         final = result.get("result") or ""
         said = re.findall(r"STATUS:\s*(NOT DONE|DONE)", final)
         if code is None:
@@ -163,7 +167,10 @@ def drive(cand: Candidate, arm: dict, task: str, topup_usd: float | None) -> lis
         for _ in range(c.TOPUP_ROUNDS):
             if cand.cost >= topup_usd:
                 break
-            if cand.say("continue", prompt("continue-neutral.md"))["exit_state"] != "ok":
+            # In the same conversation Haiku soon answers "nothing to do" and stops spending.
+            cand.new_conversation()
+            if cand.say("continue", first + "\n\n---\n\n"
+                        + prompt("continue-neutral.md"))["exit_state"] != "ok":
                 break
     return checks
 

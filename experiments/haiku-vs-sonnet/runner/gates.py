@@ -62,16 +62,20 @@ def check(root: Path) -> tuple[bool, str, dict]:
     gone = [f for f, s in changed.items() if s == "D" and f.startswith("tests/")]
     record("No existing tests deleted", not gone, "Deleted: " + ", ".join(gone))
 
-    tests = own_tests(root, ["--cov=src/services", "--cov-report=term-missing"])
+    # SQLAlchemy runs async database calls in greenlets; without this setting coverage misses the
+    # lines after them and reports far too little.
+    (root / "tmp/coverage.ini").write_text("[run]\nconcurrency = thread,greenlet\n")
+    tests = own_tests(root, ["--cov=src/services", "--cov-report=term-missing",
+                             "--cov-config=/work/tmp/coverage.ini"])
     record("Tests pass", tests["exit"] == 0,
            tests["output"] if tests["exit"] is not None else "pytest timed out")
 
     # Every scenario must be bound to a step file, or pytest-bdd silently ignores it.
     scenarios = [m.strip() for f in features for m in re.findall(
         r"^\s*(?:Scenario(?: Outline)?|Example):\s*(.+)$", (app / f).read_text(), re.M)]
-    slug = lambda s: re.sub(r"_+", "_", re.sub(r"\W", "_", s.lower())).strip("_")  # noqa: E731
-    ran = [re.sub(r"_+", "_", re.sub(r"\W", "_", n.split("::")[-1].lower()))
-           for n in tests["passed"] + tests["failed"] if "bdd" in n]
+    # pytest-bdd drops punctuation from test names, so compare letters and digits only.
+    slug = lambda s: re.sub(r"[\W_]", "", s.lower())  # noqa: E731
+    ran = [slug(n.split("::")[-1]) for n in tests["passed"] + tests["failed"] if "bdd" in n]
     unbound = [s for s in scenarios if not any(slug(s) in r for r in ran)]
     record("Every scenario has a running test", not unbound,
            "Scenarios with no running test: " + "; ".join(unbound[:20]))
