@@ -63,6 +63,7 @@ class Candidate:
 
     def __init__(self, root: Path, model: str, budget: float):
         self.root, self.model, self.budget = root, model, budget
+        self.time_limit = c.RUN_TIMEOUT
         self.session = None
         self.before = 0.0  # spent in earlier conversations
         self.started = time.monotonic()
@@ -79,7 +80,7 @@ class Candidate:
 
     def say(self, kind: str, text: str) -> dict:
         """Send one message, wait for the candidate to stop, record what happened."""
-        left = c.RUN_TIMEOUT - (time.monotonic() - self.started)
+        left = self.time_limit - (time.monotonic() - self.started)
         argv = ["-p", "--output-format", "stream-json", "--verbose",
                 "--model", self.model, "--effort", c.EFFORT, "--tools", c.TOOLS,
                 "--setting-sources", "project", "--strict-mcp-config",
@@ -164,8 +165,9 @@ def drive(cand: Candidate, arm: dict, task: str, topup_usd: float | None) -> lis
             if cand.say("checks failed", prompt("gate-failed.md", report=report))["exit_state"] != "ok":
                 break
     elif arm["topup"]:
+        cand.time_limit = c.TOPUP_TIMEOUT
         for _ in range(c.TOPUP_ROUNDS):
-            if cand.cost >= topup_usd:
+            if cand.cost >= topup_usd or time.monotonic() - cand.started > c.TOPUP_LAST_START:
                 break
             # In the same conversation Haiku soon answers "nothing to do" and stops spending.
             cand.new_conversation()
@@ -342,7 +344,7 @@ def haiku_plan() -> list[tuple[str, int, str]]:
     return plan
 
 
-def haiku_only(cap: float, workers: int = 4) -> None:
+def haiku_only(cap: float, workers: int = 6) -> None:
     """Arms 1, 3 and 4. An arm 4 run starts once its arm 3 partner in the same block is done."""
     out = c.RUNS / HAIKU_ONLY
     cost = {p.parent.name: json.loads(p.read_text())["cost_usd"] for p in out.glob("*/run.json")

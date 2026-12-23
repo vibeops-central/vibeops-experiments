@@ -35,9 +35,11 @@ TASK_NAMES = ["bookmarks_v2", "rooms_v2", "expenses_v2"]
 FIRST_TASKS = ["bookmarks", "rooms", "expenses"]  # used in 001-trial only: no gap
 
 GATE_ROUNDS = 3  # times failing checks are sent back in the VibeOps arms
-TOPUP_ROUNDS = 30  # most neutral "check your work" messages in arm 4
+TOPUP_ROUNDS = 60  # most neutral "check your work" messages in arm 4
 TURN_TIMEOUT = 2400  # seconds for one message to a candidate
 RUN_TIMEOUT = 5400  # seconds for all of a candidate's messages
+TOPUP_TIMEOUT = 7200  # the same for arm 4, whose many short checks take longer
+TOPUP_LAST_START = 6000  # arm 4 starts no new message after this
 RUN_BUDGET = {"haiku": 1.50, "sonnet": 2.50}  # USD at list price; a runaway stop
 PLANTED_BUGS = 5
 

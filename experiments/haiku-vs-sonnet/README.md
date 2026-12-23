@@ -118,11 +118,11 @@ The gain is credited to VibeOps, not to extra spending, only if arm 3 also beats
 
 **What 12 runs can show:** only a very large effect, about 60% to 100% working features, or about 7 points of hidden score. The trial's runs are not counted.
 
-**Changes to the set-up, all before the first run:** Claude Code is 2.1.357, a frozen copy, because this machine was updated after the trials. The spending limit per run is $1.50 for every arm (was $1.00), because VibeOps adds messages. Arm 4 can get up to 30 neutral messages (was 12). First, one arm 3 and one arm 4 run on the *first* trial's bookmarks task check that the runner works. They count towards the $25 but not in the results.
+**Changes to the set-up, all before the first run:** Claude Code is 2.1.357, a frozen copy, because this machine was updated after the trials. The spending limit per run is $1.50 for every arm (was $1.00), because VibeOps adds messages. First, one arm 3 and one arm 4 run on the *first* trial's bookmarks task check that the runner works. They count towards the $25 but not in the results.
 
 **What the set-up check led to (2026-12-23, still before the first counted run):**
 
-- **Arm 4 could not spend its money.** In one long conversation Haiku soon answers "nothing to do": 30 messages reached $0.09 of $0.48. Now each neutral message starts a fresh conversation in the same workspace, with the task text and "You have already worked on this feature in this repository. Check your work and continue."
+- **Arm 4 could not spend its money.** In one long conversation Haiku soon answers "nothing to do": 30 messages reached $0.09 of $0.48. Now each neutral message starts a fresh conversation in the same workspace, with the task text and "You have already worked on this feature in this repository. Check your work and continue." It can send up to 60 of them and starts no new one after 100 minutes. If a run still ends short of its target, the report says by how much.
 - **Two VibeOps checks gave false alarms.** The scenario check did not recognise titles with a hyphen or apostrophe, and the coverage check missed lines that run after a database call. Both are fixed. They would have sent arm 3 back for problems it did not have.
 
 ## Isolation
