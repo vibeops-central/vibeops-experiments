@@ -1,6 +1,8 @@
 """Summaries, intervals and sample-size planning, following the pre-registration.
 
-    uv run python analyse.py 001-trial [more run folders]
+    uv run python analyse.py 001-trial [more run folders] [--any-id]
+
+--any-id uses the second scores, from tests that accept any type of id (any_id.py makes them).
 """
 import json
 import sys
@@ -12,7 +14,7 @@ import config as c
 DRAWS = 10_000
 
 
-def load(names: list[str]) -> list[dict]:
+def load(names: list[str], any_id: bool = False) -> list[dict]:
     runs = [json.loads(p.read_text()) for n in names for p in sorted((c.RUNS / n).glob("*/run.json"))]
     # A finished run is scored a few minutes later; until then it has neither a score nor an error.
     waiting = [r["run_id"] for r in runs if "hidden_score" not in r and not r.get("scoring_error")]
@@ -22,6 +24,14 @@ def load(names: list[str]) -> list[dict]:
     for r in runs:
         r.setdefault("hidden_score", 0.0)
         r.setdefault("working", False)
+    if any_id:
+        second = {}
+        for n in names:
+            second |= json.loads((c.RUNS / n / "any-id.json").read_text())
+        for r in runs:
+            new = second[r["run_id"]]
+            r["hidden_score"], r["working"] = new["hidden_score"], new["working"]
+            r["hidden_tests"] = {t: t not in new["failed"] for t in r["hidden_tests"]}
     return runs
 
 
@@ -120,7 +130,8 @@ def comparisons(runs):
 
 
 def main() -> None:
-    runs = false_done(load(sys.argv[1:] or ["001-trial"]))
+    names = [a for a in sys.argv[1:] if a != "--any-id"]
+    runs = false_done(load(names or ["001-trial"], "--any-id" in sys.argv))
     print("| Run | Hidden tests | Working | Own tests | Said | Bugs caught | Cost | Minutes | Steps | Exit |")
     print("|---|---|---|---|---|---|---|---|---|---|")
     for r in runs:
