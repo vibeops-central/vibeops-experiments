@@ -1,0 +1,4951 @@
+diff --git a/alembic/versions/0002_create_quiz_tables.py b/alembic/versions/0002_create_quiz_tables.py
+new file mode 100644
+index 0000000..77981ef
+--- /dev/null
++++ b/alembic/versions/0002_create_quiz_tables.py
+@@ -0,0 +1,177 @@
++"""create quiz tables
++
++Hand-written to match src/models/quiz.py (not autogenerate output).
++
++Revision ID: 0002
++Revises: 0001
++Create Date: 2026-12-23
++
++"""
++
++from typing import Sequence, Union
++
++import sqlalchemy as sa
++
++from alembic import op
++
++revision: str = "0002"
++down_revision: Union[str, None] = "0001"
++branch_labels: Union[str, Sequence[str], None] = None
++depends_on: Union[str, Sequence[str], None] = None
++
++
++def upgrade() -> None:
++    op.create_table(
++        "quizzes",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("owner_id", sa.Uuid(), nullable=False),
++        sa.Column("title", sa.String(200), nullable=False),
++        sa.Column("opens_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("closes_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("time_limit_minutes", sa.Integer(), nullable=False),
++        sa.Column("max_attempts", sa.Integer(), nullable=False),
++        sa.Column("pass_percent", sa.Integer(), nullable=False),
++        sa.Column("scoring", sa.String(8), nullable=False),
++        sa.Column("show_results", sa.String(16), nullable=False),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.CheckConstraint("closes_at > opens_at", name="ck_quizzes_window"),
++        sa.CheckConstraint(
++            "time_limit_minutes BETWEEN 1 AND 600", name="ck_quizzes_time"
++        ),
++        sa.CheckConstraint("max_attempts BETWEEN 1 AND 10", name="ck_quizzes_attempts"),
++        sa.CheckConstraint("pass_percent BETWEEN 0 AND 100", name="ck_quizzes_pass"),
++        sa.CheckConstraint(
++            "scoring IN ('best', 'last', 'average')", name="ck_quizzes_scoring"
++        ),
++        sa.CheckConstraint(
++            "show_results IN ('immediately', 'after_close')", name="ck_quizzes_show"
++        ),
++        sa.ForeignKeyConstraint(["owner_id"], ["users.id"]),
++        sa.PrimaryKeyConstraint("id"),
++    )
++    op.create_index(op.f("ix_quizzes_owner_id"), "quizzes", ["owner_id"], unique=False)
++
++    op.create_table(
++        "quiz_questions",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("quiz_id", sa.Uuid(), nullable=False),
++        sa.Column("position", sa.Integer(), nullable=False),
++        sa.Column("type", sa.String(8), nullable=False),
++        sa.Column("text", sa.String(1000), nullable=False),
++        sa.Column("points", sa.Integer(), nullable=False),
++        sa.Column("penalty", sa.Integer(), nullable=False),
++        sa.Column("options", sa.JSON(), nullable=True),
++        sa.Column("correct", sa.JSON(), nullable=False),
++        sa.Column("tolerance", sa.String(20), nullable=True),
++        sa.Column("void", sa.Boolean(), nullable=False),
++        sa.CheckConstraint(
++            "points BETWEEN 1 AND 1000", name="ck_quiz_questions_points"
++        ),
++        sa.CheckConstraint(
++            "penalty >= 0 AND penalty <= points", name="ck_quiz_questions_penalty"
++        ),
++        sa.CheckConstraint(
++            "type IN ('single', 'multiple', 'number', 'text')",
++            name="ck_quiz_questions_type",
++        ),
++        sa.ForeignKeyConstraint(["quiz_id"], ["quizzes.id"], ondelete="CASCADE"),
++        sa.PrimaryKeyConstraint("id"),
++        sa.UniqueConstraint("quiz_id", "position", name="uq_quiz_questions_position"),
++    )
++    op.create_index(
++        op.f("ix_quiz_questions_quiz_id"), "quiz_questions", ["quiz_id"], unique=False
++    )
++
++    op.create_table(
++        "quiz_extensions",
++        sa.Column("quiz_id", sa.Uuid(), nullable=False),
++        sa.Column("user_id", sa.Uuid(), nullable=False),
++        sa.Column("extra_minutes", sa.Integer(), nullable=False),
++        sa.Column("extra_attempts", sa.Integer(), nullable=False),
++        sa.CheckConstraint(
++            "extra_minutes BETWEEN 0 AND 600", name="ck_quiz_ext_minutes"
++        ),
++        sa.CheckConstraint(
++            "extra_attempts BETWEEN 0 AND 10", name="ck_quiz_ext_attempts"
++        ),
++        sa.ForeignKeyConstraint(["quiz_id"], ["quizzes.id"], ondelete="CASCADE"),
++        sa.ForeignKeyConstraint(["user_id"], ["users.id"]),
++        sa.PrimaryKeyConstraint("quiz_id", "user_id"),
++    )
++
++    op.create_table(
++        "quiz_attempts",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("quiz_id", sa.Uuid(), nullable=False),
++        sa.Column("user_id", sa.Uuid(), nullable=False),
++        sa.Column("number", sa.Integer(), nullable=False),
++        sa.Column("started_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("deadline", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
++        sa.Column("status", sa.String(12), nullable=False),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.CheckConstraint(
++            "status IN ('in_progress', 'submitted', 'timed_out')",
++            name="ck_quiz_attempts_status",
++        ),
++        sa.ForeignKeyConstraint(["quiz_id"], ["quizzes.id"]),
++        sa.ForeignKeyConstraint(["user_id"], ["users.id"]),
++        sa.PrimaryKeyConstraint("id"),
++        sa.UniqueConstraint(
++            "quiz_id", "user_id", "number", name="uq_quiz_attempts_number"
++        ),
++    )
++    op.create_index(
++        op.f("ix_quiz_attempts_quiz_id"), "quiz_attempts", ["quiz_id"], unique=False
++    )
++    op.create_index(
++        op.f("ix_quiz_attempts_user_id"), "quiz_attempts", ["user_id"], unique=False
++    )
++    op.create_index(
++        "uq_quiz_attempts_one_in_progress",
++        "quiz_attempts",
++        ["quiz_id", "user_id"],
++        unique=True,
++        sqlite_where=sa.text("status = 'in_progress'"),
++        postgresql_where=sa.text("status = 'in_progress'"),
++    )
++
++    op.create_table(
++        "attempt_answers",
++        sa.Column("attempt_id", sa.Uuid(), nullable=False),
++        sa.Column("question_id", sa.Uuid(), nullable=False),
++        sa.Column("answer", sa.JSON(), nullable=True),
++        sa.Column("graded_hundredths", sa.Integer(), nullable=True),
++        sa.ForeignKeyConstraint(
++            ["attempt_id"], ["quiz_attempts.id"], ondelete="CASCADE"
++        ),
++        sa.ForeignKeyConstraint(["question_id"], ["quiz_questions.id"]),
++        sa.PrimaryKeyConstraint("attempt_id", "question_id"),
++    )
++
++    op.create_table(
++        "attempt_overrides",
++        sa.Column("attempt_id", sa.Uuid(), nullable=False),
++        sa.Column("question_id", sa.Uuid(), nullable=False),
++        sa.Column("score_hundredths", sa.Integer(), nullable=False),
++        sa.CheckConstraint("score_hundredths >= 0", name="ck_attempt_overrides_score"),
++        sa.ForeignKeyConstraint(
++            ["attempt_id"], ["quiz_attempts.id"], ondelete="CASCADE"
++        ),
++        sa.ForeignKeyConstraint(["question_id"], ["quiz_questions.id"]),
++        sa.PrimaryKeyConstraint("attempt_id", "question_id"),
++    )
++
++
++def downgrade() -> None:
++    op.drop_table("attempt_overrides")
++    op.drop_table("attempt_answers")
++    op.drop_index("uq_quiz_attempts_one_in_progress", table_name="quiz_attempts")
++    op.drop_index(op.f("ix_quiz_attempts_user_id"), table_name="quiz_attempts")
++    op.drop_index(op.f("ix_quiz_attempts_quiz_id"), table_name="quiz_attempts")
++    op.drop_table("quiz_attempts")
++    op.drop_table("quiz_extensions")
++    op.drop_index(op.f("ix_quiz_questions_quiz_id"), table_name="quiz_questions")
++    op.drop_table("quiz_questions")
++    op.drop_index(op.f("ix_quizzes_owner_id"), table_name="quizzes")
++    op.drop_table("quizzes")
+diff --git a/specs/quizzes.md b/specs/quizzes.md
+new file mode 100644
+index 0000000..8eb1bf9
+--- /dev/null
++++ b/specs/quizzes.md
+@@ -0,0 +1,340 @@
++# Technical Design: Timed Quizzes
++
++**Feature:** Timed quizzes with several attempts, partial credit, extra time and regrading
++**Status:** Implemented (2026-12-23). Test run: 147 passed.
++**Date:** 2026-12-23
++**Gherkin:** `tests/bdd/features/quizzes.feature`
++
++---
++
++## 1. Overview
++
++Signed-in users create quizzes. Any signed-in user except the quiz's owner can take a quiz, within an opening window, a time limit and a maximum number of attempts. Answers are graded automatically (single choice, multiple choice, number with tolerance, text). The owner can give individual students extra time or attempts, regrade a question after attempts have been finished, set the score of one question by hand, and read the ranked results.
++
++All endpoints require a bearer token (`401` otherwise). All ids are UUIDs. Every endpoint takes a required query parameter `now` (timezone-aware ISO 8601). The server clock is never read for any rule in this feature.
++
++---
++
++## 2. Decisions Where the Brief Is Silent
++
++These are the choices made in this design. Each can be changed before implementation.
++
++| # | Topic | Decision |
++|---|-------|----------|
++| D1 | Void question in an answer list | Its `score` is `null` in the attempt's `answers`. It counts in neither `score` nor `max_score`. Its graded score is still stored, so un-voiding restores it. |
++| D2 | JSON integers | Integers are strict: `"3"` and `true` are `422` for `points`, `penalty`, `correct` (single), option indexes, `max_attempts`, etc. |
++| D3 | Option strings | Each option is 1 to 500 characters after trimming, and not blank. |
++| D4 | Text accepted answers | Each accepted string is 1 to 500 characters after trimming, and not blank. |
++| D5 | Text answer | 0 to 500 characters (a blank answer is allowed; it is just wrong). |
++| D6 | Text comparison | Both sides: `strip()`, collapse internal whitespace runs to one space, then `casefold()`. |
++| D7 | Number format | Regex `^-?\d{1,9}(\.\d{1,6})?$`. Compared as `Decimal`; stored as the string sent. |
++| D8 | Fields that do not belong to a type | `options` on `number`/`text`, `tolerance` on non-`number`, or any unknown field in a body: `422`. |
++| D9 | Score storage | Stored as integer hundredths (`725` = `"7.25"`). Never floats. |
++| D10 | Malformed UUID in the path | `422` (FastAPI default). Well-formed but unknown id: `404`. |
++| D11 | Override and later points change | An override stays exactly as set (spec: regrading does not touch it), even if it is now above the question's `points`. |
++| D12 | Quiz view for students | The `correct` and `tolerance` keys are omitted (not `null`) for non-owners. |
++| D13 | Extension for an unknown user | `404` (the user must exist). |
++| D14 | Owner taking own quiz | Owner check runs before the window check (`403` before `409`). |
++| D15 | Start with several conflicts | Order: owner (403) → window (409) → one in progress (409) → attempt limit (409). |
++| D16 | `changed` in regrading | Counts finished attempts whose attempt-level `score` before the PATCH differs from after it. Void changes and `keep_better` are included in that comparison. |
++| D17 | `max_score` of finished attempts | Live: the sum of current non-void `points`. Regrading `points` changes it, as "graded as if it had been like this from the start" implies. |
++| D18 | Results `percent` and `passed` | Use the quiz's current `max_score`. If it is 0: `"0.00"` and `false`. |
++| D19 | Results `last` | Among the student's finished attempts, the one with the highest `number`. |
++| D20 | Overrides on unanswered questions | Allowed. The graded score of an unanswered question is 0 before any override. |
++| D21 | PUT answer after the deadline | The attempt is settled to `timed_out` and committed, then the request is refused (`409`). |
++| D22 | Extension that shortens an in-progress deadline below `now` | The attempt is settled after the change, so it becomes `timed_out` with `finished_at` = the new deadline. |
++| D23 | `after_close` for the owner | The owner sees scores as soon as the attempt is finished. |
++| D24 | No list-of-quizzes endpoint | Not in the brief; not added. |
++
++---
++
++## 3. Data Model
++
++All datetimes are stored as `DateTime(timezone=True)` in UTC. SQLite returns them naive, so the repository re-attaches `UTC` on read (see Risks, R2).
++
++### Table: `quizzes`
++
++| Column | Type | Constraints |
++|--------|------|-------------|
++| `id` | UUID | PK |
++| `owner_id` | UUID | FK `users.id`, NOT NULL, indexed |
++| `title` | VARCHAR(200) | NOT NULL (stored trimmed) |
++| `opens_at` | TIMESTAMPTZ | NOT NULL |
++| `closes_at` | TIMESTAMPTZ | NOT NULL, CHECK `closes_at > opens_at` |
++| `time_limit_minutes` | INTEGER | NOT NULL, CHECK 1..600 |
++| `max_attempts` | INTEGER | NOT NULL, CHECK 1..10 |
++| `pass_percent` | INTEGER | NOT NULL, CHECK 0..100 |
++| `scoring` | VARCHAR(8) | NOT NULL, CHECK in (`best`,`last`,`average`) |
++| `show_results` | VARCHAR(16) | NOT NULL, CHECK in (`immediately`,`after_close`) |
++| `created_at` | TIMESTAMPTZ | NOT NULL |
++
++### Table: `quiz_questions`
++
++| Column | Type | Constraints |
++|--------|------|-------------|
++| `id` | UUID | PK |
++| `quiz_id` | UUID | FK `quizzes.id` ON DELETE CASCADE, NOT NULL |
++| `position` | INTEGER | NOT NULL, UNIQUE (`quiz_id`,`position`) |
++| `type` | VARCHAR(8) | NOT NULL, CHECK in (`single`,`multiple`,`number`,`text`) |
++| `text` | VARCHAR(1000) | NOT NULL |
++| `points` | INTEGER | NOT NULL, CHECK 1..1000 |
++| `penalty` | INTEGER | NOT NULL, CHECK 0 ≤ penalty ≤ points |
++| `options` | JSON | NULL (single/multiple only) |
++| `correct` | JSON | NOT NULL (index / list of indexes / string / list of strings) |
++| `tolerance` | VARCHAR(20) | NULL (number only) |
++| `void` | BOOLEAN | NOT NULL, default false |
++
++Rules that cannot be expressed as CHECK constraints (type-dependent shape of `correct`, `penalty = 0` for `multiple`) are enforced by the Pydantic schemas and re-checked in the service on PATCH.
++
++### Table: `quiz_extensions`
++
++| Column | Type | Constraints |
++|--------|------|-------------|
++| `quiz_id` | UUID | PK part, FK `quizzes.id` ON DELETE CASCADE |
++| `user_id` | UUID | PK part, FK `users.id` |
++| `extra_minutes` | INTEGER | NOT NULL, CHECK 0..600 |
++| `extra_attempts` | INTEGER | NOT NULL, CHECK 0..10 |
++
++### Table: `quiz_attempts`
++
++| Column | Type | Constraints |
++|--------|------|-------------|
++| `id` | UUID | PK |
++| `quiz_id` | UUID | FK `quizzes.id`, NOT NULL |
++| `user_id` | UUID | FK `users.id`, NOT NULL |
++| `number` | INTEGER | NOT NULL, UNIQUE (`quiz_id`,`user_id`,`number`) |
++| `started_at` | TIMESTAMPTZ | NOT NULL |
++| `deadline` | TIMESTAMPTZ | NOT NULL |
++| `finished_at` | TIMESTAMPTZ | NULL |
++| `status` | VARCHAR(12) | NOT NULL, CHECK in (`in_progress`,`submitted`,`timed_out`) |
++| `created_at` | TIMESTAMPTZ | NOT NULL |
++
++Indexes:
++- UNIQUE (`quiz_id`,`user_id`,`number`) — backstop for the attempt-count rule.
++- **Partial UNIQUE (`quiz_id`,`user_id`) WHERE `status` = 'in_progress'** — backstop for "one attempt in progress". Written with both `postgresql_where` and `sqlite_where` so the same index exists on both databases.
++
++### Table: `attempt_answers`
++
++| Column | Type | Constraints |
++|--------|------|-------------|
++| `attempt_id` | UUID | PK part, FK `quiz_attempts.id` ON DELETE CASCADE |
++| `question_id` | UUID | PK part, FK `quiz_questions.id` |
++| `answer` | JSON | NULL (null = no answer) |
++| `graded_hundredths` | INTEGER | NULL until the attempt is finished; regrading keeps it current |
++
++One row per question is created when the attempt starts, so the answer list is complete and ordered by `quiz_questions.position`.
++
++### Table: `attempt_overrides`
++
++| Column | Type | Constraints |
++|--------|------|-------------|
++| `attempt_id` | UUID | PK part, FK `quiz_attempts.id` ON DELETE CASCADE |
++| `question_id` | UUID | PK part, FK `quiz_questions.id` |
++| `score_hundredths` | INTEGER | NOT NULL, CHECK ≥ 0 |
++
++---
++
++## 4. API Endpoints
++
++All endpoints: bearer token required, `now` query parameter required (timezone-aware). All responses use explicit response models.
++
++| Method | Path | Who | Body | Success | Errors |
++|--------|------|-----|------|---------|--------|
++| POST | `/api/v1/quizzes` | any user | quiz (§4.1) | 201 Quiz (owner view) | 422 |
++| GET | `/api/v1/quizzes/{quiz_id}` | any user | — | 200 Quiz (owner or student view) | 404 |
++| POST | `/api/v1/quizzes/{quiz_id}/attempts` | non-owner | — | 201 Attempt | 403 owner; 404; 409 window / in progress / limit |
++| PUT | `/api/v1/attempts/{attempt_id}/answers/{question_id}` | student of attempt | `{"answer": …}` | 200 Attempt | 403; 404; 409; 422 |
++| POST | `/api/v1/attempts/{attempt_id}/submit` | student of attempt | — | 200 Attempt | 403; 404; 409 |
++| GET | `/api/v1/attempts/{attempt_id}` | student or quiz owner | — | 200 Attempt | 403; 404 |
++| GET | `/api/v1/quizzes/{quiz_id}/attempts` | any user | — | 200 list | 404 |
++| PUT | `/api/v1/quizzes/{quiz_id}/extensions/{user_id}` | quiz owner | `extra_minutes`, `extra_attempts` | 200 Extension | 403; 404; 422 |
++| PATCH | `/api/v1/quizzes/{quiz_id}/questions/{question_id}` | quiz owner | any of `correct`, `tolerance`, `points`, `penalty`, `void`, `keep_better` | 200 `{question, changed}` | 403; 404; 422 |
++| PUT | `/api/v1/attempts/{attempt_id}/overrides/{question_id}` | quiz owner | `{"score": "x.xx"}` | 200 Attempt | 403; 404; 409; 422 |
++| DELETE | `/api/v1/attempts/{attempt_id}/overrides/{question_id}` | quiz owner | — | 200 Attempt | 403; 404 |
++| GET | `/api/v1/quizzes/{quiz_id}/results` | quiz owner | — | 200 list of results | 403; 404 |
++
++`GET /quizzes/{id}/attempts`: the owner gets all attempts ordered by student email then `number`; a student gets their own, ordered by `number`.
++
++### 4.1 Create body
++
++```
++title                 str, trimmed, 1..200
++opens_at, closes_at   AwareDatetime; closes_at > opens_at
++time_limit_minutes    int 1..600
++max_attempts          int 1..10, default 1
++pass_percent          int 0..100, default 50
++scoring               "best" | "last" | "average", default "best"
++show_results          "immediately" | "after_close", default "immediately"
++questions             non-empty list of:
++  type                "single" | "multiple" | "number" | "text"
++  text                str, trimmed, 1..1000
++  points              int 1..1000
++  penalty             int 0..points, default 0 (must be 0 for multiple)
++  options             list of 2..10 strings (single, multiple)
++  correct             single: int index | multiple: non-empty list of distinct ints
++                      number: decimal string | text: non-empty list of strings (D4)
++  tolerance           number only: decimal string ≥ 0, default "0"
++```
++
++### 4.2 Response shapes
++
++- **Quiz:** `id`, `owner_id`, `title`, `opens_at`, `closes_at`, `time_limit_minutes`, `max_attempts`, `pass_percent`, `scoring`, `show_results`, `questions`. Each question: `id`, `type`, `text`, `points`, `penalty`, `void`, `options` (choice types), and `correct` and `tolerance` only for the owner. Note: `max_attempts` shown is the base value; the effective value is shown on the extension response only.
++- **Attempt:** `id`, `quiz_id`, `user_id`, `number`, `started_at`, `deadline`, `finished_at`, `status`, `answers` (`[{question_id, answer, score}]`), `score`, `max_score`, `percent`, `passed`.
++- **Extension:** `quiz_id`, `user_id`, `extra_minutes`, `extra_attempts`.
++- **Regrade:** `{"question": Question, "changed": int}`.
++- **Result:** `rank`, `user_id`, `email`, `attempts`, `score`, `percent`, `passed`.
++- Every money-like or percent value is a string with two decimals. Every datetime is UTC with `+00:00`.
++
++---
++
++## 5. Grading
++
++All arithmetic uses integer hundredths internally. Rounding is half up (`ROUND_HALF_UP` on `Decimal`).
++
++| Type | Right / score |
++|------|---------------|
++| `single` | answer == `correct` → `+points`; answer given and wrong → `-penalty`; no answer → 0 |
++| `number` | `abs(answer − correct) ≤ tolerance` (Decimal) → `+points`; wrong → `-penalty`; none → 0 |
++| `text` | normalised answer ∈ normalised accepted strings → `+points`; wrong → `-penalty`; none → 0 |
++| `multiple` | `c` = chosen ∩ correct, `w` = chosen ∖ correct; `n = c − w`. If `n > 0`: `round(points × n / |correct|)`; else 0. `penalty` is 0. |
++
++- Attempt `score` = Σ graded score of non-void questions, floored at 0 (applied once, to the sum; per-question scores may be negative for `single`, `number`, `text`. Floor applies to the total).
++- Attempt `max_score` = Σ `points` of non-void questions.
++- `percent` = round_half_up(score × 100 / max_score, 2 dp), as a string.
++- `passed` = `score × 100 ≥ pass_percent × max_score` (exact, before rounding). False when `max_score = 0`.
++- Answer-level `score`: graded score (or override, §8), `null` for void questions (D1) and while in progress.
++
++---
++
++## 6. Time and State
++
++**Settling.** An attempt with `status = in_progress` and `deadline ≤ now` is `timed_out`. This is applied lazily: every service method that reads or changes attempts first runs `settle(attempts, now)`. Settling does, in one conditional `UPDATE … WHERE id = :id AND status = 'in_progress'`:
++- sets `status = timed_out`, `finished_at = deadline`;
++- writes `graded_hundredths` for each answer row, grading against the questions as they are now.
++
++Because the update is conditional, two requests that settle the same attempt cannot both grade it. The loser sees zero rows updated and reloads.
++
++**Window.** Start allowed when `opens_at ≤ now < closes_at`.
++
++**Deadline.** At start: `deadline = min(now + time_limit_minutes + extra_minutes, closes_at)`, using the user's extension row if any.
++
++**Submit.** Allowed when settled status is `in_progress` and `now < deadline`. Sets `status = submitted`, `finished_at = now`, grades every answer.
++
++**Answer PUT.** Settles first. If the attempt is no longer in progress: commit the settle, then `409` (D21).
++
++**Visibility of scores.** `score`, `percent`, `passed` and each answer `score` are `null` unless the attempt is finished, and then:
++- owner: shown;
++- student: shown only if `show_results = immediately`, or `now ≥ closes_at` for `after_close`.
++
++`max_score` is always shown.
++
++---
++
++## 7. Concurrency
++
++Requirement: when one user starts several attempts at once, exactly one gets 201 and the others 409. The same rule applies to the attempt limit and to every other rule that can race.
++
++Three layers:
++
++1. **Quiz row lock first.** Every mutating service method on a quiz (start attempt, extension, regrade, answer, submit, override) begins its transaction with `UPDATE quizzes SET id = id WHERE id = :quiz_id`. On PostgreSQL this takes a row lock; on SQLite it takes the database write lock before any read. Reads that follow see committed state. This avoids the SQLite "read then upgrade" failure, which would otherwise return an error rather than a 409.
++2. **Partial unique index** on in-progress attempts, and **unique `(quiz_id, user_id, number)`** — the database refuses a second concurrent start even if layer 1 is bypassed.
++3. **Retry on `IntegrityError`** for the start path: roll back and re-run the start logic once more, up to 3 times. The retry sees the committed winner and returns 409. After 3 failures, return 409.
++
++Timeouts and submits can race with settling; the conditional update (§6) makes them safe.
++
++---
++
++## 8. Regrading and Overrides
++
++### 8.1 PATCH question
++
++1. Owner check (403). Quiz and question exist and belong together (404).
++2. Body must not contain `text`, `type`, `options`, or unknown fields (422, D8). `keep_better` with `points` → 422.
++3. Build the resulting question (`correct`, `tolerance`, `points`, `penalty`, `void`) and validate with the creation rules (422). For `multiple`, `penalty` must stay 0.
++4. Before values: for each finished attempt of the quiz, compute `score_before` (attempt-level, D16).
++5. Update the question. For each finished attempt, for this question only:
++   - `new = grade(answer, new question)`;
++   - if `keep_better` and `new < stored`: keep `stored`; otherwise `stored = new`;
++   - set `graded_hundredths`. Void changes do not affect the stored value.
++6. Compute `score_after`. `changed` = count where `score_before ≠ score_after`.
++7. Return `{question, changed}`.
++
++In-progress attempts are not touched; they are graded when they finish, with the questions as they are then.
++
++### 8.2 Override
++
++- `PUT` score: 2 decimals max, `0 ≤ score ≤ points` at the time of the call (422, D11). Attempt must be finished (409). Upsert into `attempt_overrides`.
++- `DELETE`: 404 if no override exists. Otherwise delete it. The score returns to `graded_hundredths`, which regrading has kept current.
++- Effective score of an answer = override if present, else `graded_hundredths`; void questions excluded from totals (D1).
++
++---
++
++## 9. Results
++
++For students with at least one finished attempt (owner-only):
++
++- `attempts` = count of finished attempts.
++- `score`: `best` = max of attempt scores; `last` = score of the finished attempt with the highest `number`; `average` = mean of attempt scores, rounded half up to 2 dp.
++- `percent`, `passed` follow from `score` and the quiz's current `max_score` (D18).
++- Sorted by score descending, then email ascending. `rank` = 1 + number of entries with a strictly higher score (1, 2, 2, 4).
++
++---
++
++## 10. Schemas, Services, Repositories
++
++| Layer | Files | Responsibility |
++|-------|-------|----------------|
++| Schemas | `src/schemas/quiz.py` | Request/response models, validators (type rules, trimming, decimal formats, UTC awareness) |
++| Models | `src/models/quiz.py` | Tables in §3. No logic. |
++| Repository | `src/repositories/quiz_repository.py` | Quiz, question, extension, attempt, answer, override queries. Returns domain rows. Re-attaches UTC on SQLite. Owns the quiz row lock statement. |
++| Service | `src/services/quiz_service.py` | Quiz creation, grading (`grade_question`, `grade_attempt` as pure functions), start, answer, submit, settle, extension, regrade, override, results |
++| Dependencies | `src/api/dependencies.py` | Add `get_now` (AwareDatetime from `now` query). **Existing `get_current_user` is not changed.** |
++| Endpoints | `src/api/v1/endpoints/quizzes.py`, `src/api/v1/endpoints/attempts.py` | HTTP only |
++| Exceptions | `src/core/exceptions.py` | New domain errors mapped to 403, 404, 409, in the same style as the existing handlers. Handlers are registered in `src/main.py`; existing handlers unchanged. |
++| Migration | `alembic/versions/0002_create_quiz_tables.py` | Hand-written (not autogenerate output), reviewed |
++
++Grading helpers are pure functions in `src/services/quiz_grading.py` so they can be unit-tested without a database.
++
++---
++
++## 11. Security and Compliance Notes
++
++- **Authentication:** every new endpoint depends on `get_current_user`. No public endpoints.
++- **Authorization in the service layer:** owner-only checks for extension, regrade, override, results, and owner view of quiz attempts. Student-only checks for answer and submit. Client-sent roles are never read.
++- **Owner-specific fields:** `correct` and `tolerance` are dropped from the response model for non-owners (not just hidden in the UI).
++- **Score hiding:** `after_close` and in-progress rules are enforced in the service, never in the response serializer alone.
++- **PII:** emails appear only in owner results and owner attempt lists. Answers and scores are not logged. No token or password logging.
++- **Time:** the `now` parameter is trusted for the request; server clock is not read. This is a stated requirement, and it means a client can choose the time. It is a rule of this API, not a security boundary; the owner and the student are both bound by it. Flagged for the owner to accept (R4).
++- **Input validation:** all bodies through Pydantic before the service; `extra="forbid"` on bodies.
++
++---
++
++## 12. Test Plan (as built)
++
++| Layer | File | Covers |
++|-------|------|--------|
++| Unit (pure) | `tests/unit/test_quiz_grading.py` | Grading rules, rounding, floors, percent and pass boundaries, zero max, text normalisation, number tolerance |
++| Integration | `tests/integration/test_quiz_endpoints.py` | `now` required and offset-aware (422), malformed and unknown ids, owner vs student quiz view, extension 404/403, 401 without token |
++| Migration | `tests/integration/test_quiz_migration.py` | `alembic upgrade head` on SQLite matches the models (`compare_metadata` empty); downgrade removes quiz tables |
++| BDD | `tests/bdd/features/quizzes.feature` + `tests/bdd/test_quizzes_bdd.py` | Every scenario. Includes the simultaneous-start scenario, which uses five concurrent requests with separate sessions |
++
++Not built as separate files: a schema-only unit test and a standalone concurrency test (both covered by the tests above).
++
++PostgreSQL is not available here. The row lock and partial index are PostgreSQL-compatible but only exercised on SQLite.
++
++## 13. Risks and Things to Verify
++
++- **R1 — 401 vs 403 for a missing header.** Verified on FastAPI 0.133.1: a missing header gives 401 (detail "Not authenticated"). No wrapper needed.
++- **R2 — SQLite datetimes are naive.** All reads re-attach `UTC`. Verified by the timezone-display BDD scenario.
++- **R3 — aiosqlite transaction behaviour.** Verified: the simultaneous-start scenario gets exactly one 201 and four 409s with the lock-first pattern. Not stress-tested beyond five requests.
++- **R4 — Client-chosen `now`.** As stated in the brief. Accepted by design; no change proposed.
++- **R5 — `is_active` not enforced by `get_current_user`.** Existing behaviour, not changed here. A deactivated user can still take quizzes. Flagged, not fixed.
++
++---
++
++## 14. Architecture Decisions
++
++- **Lazy settling instead of a background job.** No scheduler exists in the project. The rule "timed out wherever it is looked at" is satisfied by settling on every read and write. Trade-off: an attempt that expires with nobody looking stays `in_progress` in the database until someone looks, but every response reports it correctly.
++- **Stored graded score per answer, not recomputed on read.** Required for `keep_better` ("stays as it was") and for overrides to survive regrading.
++- **Integer hundredths.** Avoids float and Decimal-in-SQL portability differences between SQLite and PostgreSQL.
++- **ADR candidate:** the lazy settle model and the row-lock-first concurrency rule. Not written yet; to be proposed with the implementation.
+diff --git a/src/api/dependencies.py b/src/api/dependencies.py
+index 278eb61..ef0b1d1 100644
+--- a/src/api/dependencies.py
++++ b/src/api/dependencies.py
+@@ -1,8 +1,10 @@
+ import uuid
++from datetime import UTC, datetime
+ 
+ from fastapi import Depends, HTTPException, status
+ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+ from jose import JWTError
++from pydantic import AwareDatetime
+ from sqlalchemy.ext.asyncio import AsyncSession
+ 
+ from src.core.security import decode_access_token
+@@ -32,3 +34,11 @@ async def get_current_user(
+             detail="Authentication required",
+         )
+     return user
++
++
++async def get_now(now: AwareDatetime) -> datetime:
++    """The request's current time, from the required `now` query parameter.
++
++    The server clock is never read for quiz rules; this value is the only time.
++    """
++    return now.astimezone(UTC)
+diff --git a/src/api/v1/endpoints/attempts.py b/src/api/v1/endpoints/attempts.py
+new file mode 100644
+index 0000000..3dadb89
+--- /dev/null
++++ b/src/api/v1/endpoints/attempts.py
+@@ -0,0 +1,83 @@
++import uuid
++from datetime import datetime
++from typing import Annotated
++
++from fastapi import APIRouter, Depends, status
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.api.dependencies import get_current_user, get_now
++from src.db.session import get_db
++from src.models.user import User
++from src.schemas.quiz import AnswerBody, AttemptOut, OverrideBody
++from src.services.quiz_service import QuizService
++
++router = APIRouter(prefix="/attempts", tags=["attempts"])
++
++NowParam = Annotated[datetime, Depends(get_now)]
++CurrentUser = Annotated[User, Depends(get_current_user)]
++Session = Annotated[AsyncSession, Depends(get_db)]
++
++
++@router.get("/{attempt_id}", response_model=AttemptOut)
++async def get_attempt(
++    attempt_id: uuid.UUID,
++    now: NowParam,
++    user: CurrentUser,
++    session: Session,
++) -> AttemptOut:
++    return await QuizService(session).get_attempt(attempt_id, user, now)
++
++
++@router.put("/{attempt_id}/answers/{question_id}", response_model=AttemptOut)
++async def save_answer(
++    attempt_id: uuid.UUID,
++    question_id: uuid.UUID,
++    body: AnswerBody,
++    now: NowParam,
++    user: CurrentUser,
++    session: Session,
++) -> AttemptOut:
++    return await QuizService(session).save_answer(
++        attempt_id, question_id, body.answer, user, now
++    )
++
++
++@router.post("/{attempt_id}/submit", response_model=AttemptOut)
++async def submit_attempt(
++    attempt_id: uuid.UUID,
++    now: NowParam,
++    user: CurrentUser,
++    session: Session,
++) -> AttemptOut:
++    return await QuizService(session).submit(attempt_id, user, now)
++
++
++@router.put("/{attempt_id}/overrides/{question_id}", response_model=AttemptOut)
++async def set_override(
++    attempt_id: uuid.UUID,
++    question_id: uuid.UUID,
++    body: OverrideBody,
++    now: NowParam,
++    user: CurrentUser,
++    session: Session,
++) -> AttemptOut:
++    return await QuizService(session).set_override(
++        attempt_id, question_id, body, user, now
++    )
++
++
++@router.delete(
++    "/{attempt_id}/overrides/{question_id}",
++    response_model=AttemptOut,
++    status_code=status.HTTP_200_OK,
++)
++async def delete_override(
++    attempt_id: uuid.UUID,
++    question_id: uuid.UUID,
++    now: NowParam,
++    user: CurrentUser,
++    session: Session,
++) -> AttemptOut:
++    return await QuizService(session).delete_override(
++        attempt_id, question_id, user, now
++    )
+diff --git a/src/api/v1/endpoints/quizzes.py b/src/api/v1/endpoints/quizzes.py
+new file mode 100644
+index 0000000..d75c783
+--- /dev/null
++++ b/src/api/v1/endpoints/quizzes.py
+@@ -0,0 +1,112 @@
++import uuid
++from datetime import datetime
++from typing import Annotated, Any
++
++from fastapi import APIRouter, Depends, status
++from fastapi.responses import JSONResponse
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.api.dependencies import get_current_user, get_now
++from src.db.session import get_db
++from src.models.user import User
++from src.schemas.quiz import (
++    AttemptOut,
++    ExtensionBody,
++    ExtensionOut,
++    QuestionPatch,
++    QuizCreate,
++    QuizOut,
++    RegradeOut,
++    ResultOut,
++)
++from src.services.quiz_service import QuizService
++
++router = APIRouter(prefix="/quizzes", tags=["quizzes"])
++
++NowParam = Annotated[datetime, Depends(get_now)]
++CurrentUser = Annotated[User, Depends(get_current_user)]
++Session = Annotated[AsyncSession, Depends(get_db)]
++
++# Only the owner of a quiz may see correct answers; for others these keys are left out.
++_OWNER_ONLY = {"questions": {"__all__": {"correct", "tolerance"}}}
++
++
++@router.post("", response_model=QuizOut, status_code=status.HTTP_201_CREATED)
++async def create_quiz(
++    body: QuizCreate,
++    now: NowParam,
++    user: CurrentUser,
++    session: Session,
++) -> QuizOut:
++    return await QuizService(session).create_quiz(user, body, now)
++
++
++@router.get("/{quiz_id}", response_model=QuizOut)
++async def get_quiz(
++    quiz_id: uuid.UUID,
++    now: NowParam,
++    user: CurrentUser,
++    session: Session,
++) -> Any:
++    quiz = await QuizService(session).get_quiz(quiz_id, user)
++    if quiz.owner_id == str(user.id):
++        return quiz
++    return JSONResponse(content=quiz.model_dump(mode="json", exclude=_OWNER_ONLY))
++
++
++@router.post(
++    "/{quiz_id}/attempts",
++    response_model=AttemptOut,
++    status_code=status.HTTP_201_CREATED,
++)
++async def start_attempt(
++    quiz_id: uuid.UUID,
++    now: NowParam,
++    user: CurrentUser,
++    session: Session,
++) -> AttemptOut:
++    return await QuizService(session).start_attempt(quiz_id, user, now)
++
++
++@router.get("/{quiz_id}/attempts", response_model=list[AttemptOut])
++async def list_attempts(
++    quiz_id: uuid.UUID,
++    now: NowParam,
++    user: CurrentUser,
++    session: Session,
++) -> list[AttemptOut]:
++    return await QuizService(session).list_attempts(quiz_id, user, now)
++
++
++@router.put("/{quiz_id}/extensions/{user_id}", response_model=ExtensionOut)
++async def set_extension(
++    quiz_id: uuid.UUID,
++    user_id: uuid.UUID,
++    body: ExtensionBody,
++    now: NowParam,
++    user: CurrentUser,
++    session: Session,
++) -> ExtensionOut:
++    return await QuizService(session).set_extension(quiz_id, user_id, body, user, now)
++
++
++@router.patch("/{quiz_id}/questions/{question_id}", response_model=RegradeOut)
++async def regrade_question(
++    quiz_id: uuid.UUID,
++    question_id: uuid.UUID,
++    body: QuestionPatch,
++    now: NowParam,
++    user: CurrentUser,
++    session: Session,
++) -> RegradeOut:
++    return await QuizService(session).regrade(quiz_id, question_id, body, user, now)
++
++
++@router.get("/{quiz_id}/results", response_model=list[ResultOut])
++async def get_results(
++    quiz_id: uuid.UUID,
++    now: NowParam,
++    user: CurrentUser,
++    session: Session,
++) -> list[ResultOut]:
++    return await QuizService(session).results(quiz_id, user, now)
+diff --git a/src/api/v1/router.py b/src/api/v1/router.py
+index 023df5c..d68c33a 100644
+--- a/src/api/v1/router.py
++++ b/src/api/v1/router.py
+@@ -1,6 +1,10 @@
+ from fastapi import APIRouter
+ 
++from src.api.v1.endpoints.attempts import router as attempts_router
+ from src.api.v1.endpoints.auth import router as auth_router
++from src.api.v1.endpoints.quizzes import router as quizzes_router
+ 
+ v1_router = APIRouter(prefix="/api/v1")
+ v1_router.include_router(auth_router)
++v1_router.include_router(quizzes_router)
++v1_router.include_router(attempts_router)
+diff --git a/src/core/exceptions.py b/src/core/exceptions.py
+index 2091bac..a394357 100644
+--- a/src/core/exceptions.py
++++ b/src/core/exceptions.py
+@@ -43,3 +43,16 @@ async def inactive_account_handler(
+         status_code=403,
+         content={"detail": "Account is not active"},
+     )
++
++
++class QuizError(Exception):
++    """A quiz rule was broken. The status code is one of 403, 404, 409 or 422."""
++
++    def __init__(self, status_code: int, detail: str) -> None:
++        super().__init__(detail)
++        self.status_code = status_code
++        self.detail = detail
++
++
++async def quiz_error_handler(request: Request, exc: QuizError) -> JSONResponse:
++    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+diff --git a/src/main.py b/src/main.py
+index a0f8d75..5a6fa35 100644
+--- a/src/main.py
++++ b/src/main.py
+@@ -1,5 +1,5 @@
+-from contextlib import asynccontextmanager
+ from collections.abc import AsyncGenerator
++from contextlib import asynccontextmanager
+ 
+ from fastapi import FastAPI
+ from fastapi.middleware.cors import CORSMiddleware
+@@ -10,9 +10,11 @@ from src.core.exceptions import (
+     EmailAlreadyRegisteredError,
+     InactiveAccountError,
+     InvalidCredentialsError,
++    QuizError,
+     email_already_registered_handler,
+     inactive_account_handler,
+     invalid_credentials_handler,
++    quiz_error_handler,
+ )
+ 
+ 
+@@ -37,4 +39,6 @@ app.add_exception_handler(EmailAlreadyRegisteredError, email_already_registered_
+ app.add_exception_handler(InvalidCredentialsError, invalid_credentials_handler)  # type: ignore[arg-type]
+ app.add_exception_handler(InactiveAccountError, inactive_account_handler)  # type: ignore[arg-type]
+ 
++app.add_exception_handler(QuizError, quiz_error_handler)  # type: ignore[arg-type]
++
+ app.include_router(v1_router)
+diff --git a/src/models/__init__.py b/src/models/__init__.py
+index e69de29..3777d6c 100644
+--- a/src/models/__init__.py
++++ b/src/models/__init__.py
+@@ -0,0 +1,4 @@
++from src.models import (
++    quiz,  # noqa: F401
++    user,  # noqa: F401
++)
+diff --git a/src/models/quiz.py b/src/models/quiz.py
+new file mode 100644
+index 0000000..a7de774
+--- /dev/null
++++ b/src/models/quiz.py
+@@ -0,0 +1,153 @@
++import uuid
++from datetime import datetime
++from typing import Any
++
++from sqlalchemy import (
++    JSON,
++    Boolean,
++    CheckConstraint,
++    DateTime,
++    ForeignKey,
++    Index,
++    Integer,
++    String,
++    UniqueConstraint,
++    text,
++)
++from sqlalchemy.orm import Mapped, mapped_column
++
++from src.db.base import Base
++
++
++class Quiz(Base):
++    __tablename__ = "quizzes"
++    __table_args__ = (
++        CheckConstraint("closes_at > opens_at", name="ck_quizzes_window"),
++        CheckConstraint("time_limit_minutes BETWEEN 1 AND 600", name="ck_quizzes_time"),
++        CheckConstraint("max_attempts BETWEEN 1 AND 10", name="ck_quizzes_attempts"),
++        CheckConstraint("pass_percent BETWEEN 0 AND 100", name="ck_quizzes_pass"),
++        CheckConstraint(
++            "scoring IN ('best', 'last', 'average')", name="ck_quizzes_scoring"
++        ),
++        CheckConstraint(
++            "show_results IN ('immediately', 'after_close')", name="ck_quizzes_show"
++        ),
++    )
++
++    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
++    owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
++    title: Mapped[str] = mapped_column(String(200))
++    opens_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
++    closes_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
++    time_limit_minutes: Mapped[int] = mapped_column(Integer)
++    max_attempts: Mapped[int] = mapped_column(Integer)
++    pass_percent: Mapped[int] = mapped_column(Integer)
++    scoring: Mapped[str] = mapped_column(String(8))
++    show_results: Mapped[str] = mapped_column(String(16))
++    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
++
++
++class QuizQuestion(Base):
++    __tablename__ = "quiz_questions"
++    __table_args__ = (
++        UniqueConstraint("quiz_id", "position", name="uq_quiz_questions_position"),
++        CheckConstraint("points BETWEEN 1 AND 1000", name="ck_quiz_questions_points"),
++        CheckConstraint(
++            "penalty >= 0 AND penalty <= points", name="ck_quiz_questions_penalty"
++        ),
++        CheckConstraint(
++            "type IN ('single', 'multiple', 'number', 'text')",
++            name="ck_quiz_questions_type",
++        ),
++    )
++
++    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
++    quiz_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("quizzes.id", ondelete="CASCADE"), index=True
++    )
++    position: Mapped[int] = mapped_column(Integer)
++    type: Mapped[str] = mapped_column(String(8))
++    text: Mapped[str] = mapped_column(String(1000))
++    points: Mapped[int] = mapped_column(Integer)
++    penalty: Mapped[int] = mapped_column(Integer)
++    options: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
++    correct: Mapped[Any] = mapped_column(JSON)
++    tolerance: Mapped[str | None] = mapped_column(String(20), nullable=True)
++    void: Mapped[bool] = mapped_column(Boolean, default=False)
++
++
++class QuizExtension(Base):
++    __tablename__ = "quiz_extensions"
++    __table_args__ = (
++        CheckConstraint("extra_minutes BETWEEN 0 AND 600", name="ck_quiz_ext_minutes"),
++        CheckConstraint("extra_attempts BETWEEN 0 AND 10", name="ck_quiz_ext_attempts"),
++    )
++
++    quiz_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("quizzes.id", ondelete="CASCADE"), primary_key=True
++    )
++    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
++    extra_minutes: Mapped[int] = mapped_column(Integer)
++    extra_attempts: Mapped[int] = mapped_column(Integer)
++
++
++class QuizAttempt(Base):
++    __tablename__ = "quiz_attempts"
++    __table_args__ = (
++        UniqueConstraint(
++            "quiz_id", "user_id", "number", name="uq_quiz_attempts_number"
++        ),
++        CheckConstraint(
++            "status IN ('in_progress', 'submitted', 'timed_out')",
++            name="ck_quiz_attempts_status",
++        ),
++        # Backstop for "one attempt in progress": one such row per student and quiz.
++        Index(
++            "uq_quiz_attempts_one_in_progress",
++            "quiz_id",
++            "user_id",
++            unique=True,
++            sqlite_where=text("status = 'in_progress'"),
++            postgresql_where=text("status = 'in_progress'"),
++        ),
++    )
++
++    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
++    quiz_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("quizzes.id"), index=True)
++    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
++    number: Mapped[int] = mapped_column(Integer)
++    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
++    deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True))
++    finished_at: Mapped[datetime | None] = mapped_column(
++        DateTime(timezone=True), nullable=True
++    )
++    status: Mapped[str] = mapped_column(String(12))
++    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
++
++
++class AttemptAnswer(Base):
++    __tablename__ = "attempt_answers"
++
++    attempt_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("quiz_attempts.id", ondelete="CASCADE"), primary_key=True
++    )
++    question_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("quiz_questions.id"), primary_key=True
++    )
++    answer: Mapped[Any] = mapped_column(JSON, nullable=True)
++    graded_hundredths: Mapped[int | None] = mapped_column(Integer, nullable=True)
++
++
++class AttemptOverride(Base):
++    __tablename__ = "attempt_overrides"
++    __table_args__ = (
++        CheckConstraint("score_hundredths >= 0", name="ck_attempt_overrides_score"),
++    )
++
++    attempt_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("quiz_attempts.id", ondelete="CASCADE"), primary_key=True
++    )
++    question_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("quiz_questions.id"), primary_key=True
++    )
++    score_hundredths: Mapped[int] = mapped_column(Integer)
+diff --git a/src/repositories/quiz_repository.py b/src/repositories/quiz_repository.py
+new file mode 100644
+index 0000000..b90fbb7
+--- /dev/null
++++ b/src/repositories/quiz_repository.py
+@@ -0,0 +1,156 @@
++import uuid
++from collections.abc import Iterable
++from typing import Any
++
++from sqlalchemy import select, update
++from sqlalchemy.engine import CursorResult
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.models.quiz import (
++    AttemptAnswer,
++    AttemptOverride,
++    Quiz,
++    QuizAttempt,
++    QuizExtension,
++    QuizQuestion,
++)
++from src.models.user import User
++
++
++class QuizRepository:
++    def __init__(self, session: AsyncSession) -> None:
++        self._session = session
++
++    async def lock_quiz(self, quiz_id: uuid.UUID) -> bool:
++        """Take the quiz's write lock before any read. False if the quiz does not exist.
++
++        On PostgreSQL this is a row lock; on SQLite it takes the database write lock,
++        so concurrent requests for one quiz run one at a time.
++        """
++        result: CursorResult[Any] = await self._session.execute(  # type: ignore[assignment]
++            update(Quiz)
++            .where(Quiz.id == quiz_id)
++            .values(owner_id=Quiz.owner_id)
++            .execution_options(synchronize_session=False)
++        )
++        return int(result.rowcount) == 1
++
++    async def get_quiz(self, quiz_id: uuid.UUID) -> Quiz | None:
++        return await self._session.get(Quiz, quiz_id)
++
++    async def get_user(self, user_id: uuid.UUID) -> User | None:
++        return await self._session.get(User, user_id)
++
++    async def get_questions(self, quiz_id: uuid.UUID) -> list[QuizQuestion]:
++        result = await self._session.execute(
++            select(QuizQuestion)
++            .where(QuizQuestion.quiz_id == quiz_id)
++            .order_by(QuizQuestion.position)
++        )
++        return list(result.scalars().all())
++
++    async def get_extension(
++        self, quiz_id: uuid.UUID, user_id: uuid.UUID
++    ) -> QuizExtension | None:
++        return await self._session.get(QuizExtension, (quiz_id, user_id))
++
++    async def count_attempts(self, quiz_id: uuid.UUID, user_id: uuid.UUID) -> int:
++        result = await self._session.execute(
++            select(QuizAttempt.id).where(
++                QuizAttempt.quiz_id == quiz_id, QuizAttempt.user_id == user_id
++            )
++        )
++        return len(result.all())
++
++    async def get_in_progress(
++        self, quiz_id: uuid.UUID, user_id: uuid.UUID
++    ) -> QuizAttempt | None:
++        result = await self._session.execute(
++            select(QuizAttempt).where(
++                QuizAttempt.quiz_id == quiz_id,
++                QuizAttempt.user_id == user_id,
++                QuizAttempt.status == "in_progress",
++            )
++        )
++        return result.scalars().first()
++
++    async def get_attempt(self, attempt_id: uuid.UUID) -> QuizAttempt | None:
++        return await self._session.get(QuizAttempt, attempt_id)
++
++    async def in_progress_for_quiz(self, quiz_id: uuid.UUID) -> list[QuizAttempt]:
++        result = await self._session.execute(
++            select(QuizAttempt).where(
++                QuizAttempt.quiz_id == quiz_id, QuizAttempt.status == "in_progress"
++            )
++        )
++        return list(result.scalars().all())
++
++    async def in_progress_for_user(
++        self, quiz_id: uuid.UUID, user_id: uuid.UUID
++    ) -> list[QuizAttempt]:
++        result = await self._session.execute(
++            select(QuizAttempt).where(
++                QuizAttempt.quiz_id == quiz_id,
++                QuizAttempt.user_id == user_id,
++                QuizAttempt.status == "in_progress",
++            )
++        )
++        return list(result.scalars().all())
++
++    async def finished_for_quiz(self, quiz_id: uuid.UUID) -> list[QuizAttempt]:
++        result = await self._session.execute(
++            select(QuizAttempt).where(
++                QuizAttempt.quiz_id == quiz_id, QuizAttempt.status != "in_progress"
++            )
++        )
++        return list(result.scalars().all())
++
++    async def list_attempts(
++        self, quiz_id: uuid.UUID, user_id: uuid.UUID | None
++    ) -> list[tuple[QuizAttempt, str]]:
++        statement = (
++            select(QuizAttempt, User.email)
++            .join(User, User.id == QuizAttempt.user_id)
++            .where(QuizAttempt.quiz_id == quiz_id)
++        )
++        if user_id is not None:
++            statement = statement.where(QuizAttempt.user_id == user_id).order_by(
++                QuizAttempt.number
++            )
++        else:
++            statement = statement.order_by(User.email, QuizAttempt.number)
++        result = await self._session.execute(statement)
++        return [(row[0], row[1]) for row in result.all()]
++
++    async def answers_for(
++        self, attempt_ids: Iterable[uuid.UUID]
++    ) -> dict[uuid.UUID, dict[uuid.UUID, AttemptAnswer]]:
++        ids = list(attempt_ids)
++        grouped: dict[uuid.UUID, dict[uuid.UUID, AttemptAnswer]] = {i: {} for i in ids}
++        if not ids:
++            return grouped
++        result = await self._session.execute(
++            select(AttemptAnswer).where(AttemptAnswer.attempt_id.in_(ids))
++        )
++        for row in result.scalars().all():
++            grouped[row.attempt_id][row.question_id] = row
++        return grouped
++
++    async def overrides_for(
++        self, attempt_ids: Iterable[uuid.UUID]
++    ) -> dict[uuid.UUID, dict[uuid.UUID, int]]:
++        ids = list(attempt_ids)
++        grouped: dict[uuid.UUID, dict[uuid.UUID, int]] = {i: {} for i in ids}
++        if not ids:
++            return grouped
++        result = await self._session.execute(
++            select(AttemptOverride).where(AttemptOverride.attempt_id.in_(ids))
++        )
++        for row in result.scalars().all():
++            grouped[row.attempt_id][row.question_id] = row.score_hundredths
++        return grouped
++
++    async def get_override(
++        self, attempt_id: uuid.UUID, question_id: uuid.UUID
++    ) -> AttemptOverride | None:
++        return await self._session.get(AttemptOverride, (attempt_id, question_id))
+diff --git a/src/schemas/quiz.py b/src/schemas/quiz.py
+new file mode 100644
+index 0000000..456798b
+--- /dev/null
++++ b/src/schemas/quiz.py
+@@ -0,0 +1,285 @@
++import re
++from datetime import datetime
++from decimal import Decimal
++from typing import Annotated, Any, Literal
++
++from pydantic import (
++    AwareDatetime,
++    BaseModel,
++    ConfigDict,
++    Field,
++    Strict,
++    StringConstraints,
++    model_validator,
++)
++
++DECIMAL_RE = r"^-?[0-9]{1,9}(\.[0-9]{1,6})?$"
++_DECIMAL = re.compile(DECIMAL_RE)
++_SCORE = re.compile(r"^[0-9]{1,4}(\.[0-9]{1,2})?$")
++
++StrictInt = Annotated[int, Strict()]
++Trimmed = Annotated[str, StringConstraints(strip_whitespace=True)]
++QuizTitle = Annotated[
++    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
++]
++QuestionText = Annotated[
++    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
++]
++OptionText = Annotated[
++    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
++]
++AcceptedText = Annotated[
++    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
++]
++DecimalText = Annotated[str, StringConstraints(pattern=DECIMAL_RE)]
++ScoreText = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,4}(\.[0-9]{1,2})?$")]
++
++QuestionType = Literal["single", "multiple", "number", "text"]
++
++
++def _is_int(value: Any) -> bool:
++    return type(value) is int
++
++
++def check_question(
++    qtype: str,
++    points: int,
++    penalty: int,
++    options: list[str] | None,
++    correct: Any,
++    tolerance: str | None,
++) -> None:
++    """Validate a question's rules. Raises ValueError with a readable message."""
++    if not 1 <= points <= 1000:
++        raise ValueError("points must be between 1 and 1000")
++    if not 0 <= penalty <= points:
++        raise ValueError("penalty must be between 0 and the points")
++    if qtype in ("single", "multiple"):
++        if options is None or not 2 <= len(options) <= 10:
++            raise ValueError("choice questions need 2 to 10 options")
++        if tolerance is not None:
++            raise ValueError("tolerance only applies to number questions")
++    else:
++        if options is not None:
++            raise ValueError("options only apply to choice questions")
++        if tolerance is not None and qtype != "number":
++            raise ValueError("tolerance only applies to number questions")
++
++    if qtype == "single":
++        if not (_is_int(correct) and 0 <= correct < len(options or [])):
++            raise ValueError("correct must be the index of one option")
++    elif qtype == "multiple":
++        if penalty != 0:
++            raise ValueError("multiple-choice questions must have a penalty of 0")
++        if not isinstance(correct, list) or not correct:
++            raise ValueError("correct must be a non-empty list of option indexes")
++        if not all(_is_int(i) and 0 <= i < len(options or []) for i in correct):
++            raise ValueError("correct contains an option index that does not exist")
++        if len(set(correct)) != len(correct):
++            raise ValueError("correct must not repeat option indexes")
++    elif qtype == "number":
++        if not isinstance(correct, str) or not _DECIMAL.match(correct):
++            raise ValueError("correct must be a decimal string")
++        if tolerance is None or not _DECIMAL.match(tolerance):
++            raise ValueError("tolerance must be a decimal string")
++        if Decimal(tolerance) < 0:
++            raise ValueError("tolerance must be 0 or more")
++    elif qtype == "text":
++        if not isinstance(correct, list) or not correct:
++            raise ValueError("correct must be a non-empty list of accepted answers")
++        for item in correct:
++            if not isinstance(item, str) or not item.strip() or len(item.strip()) > 500:
++                raise ValueError("each accepted answer must be 1 to 500 characters")
++    else:
++        raise ValueError("unknown question type")
++
++
++def normalise_correct(
++    qtype: str, correct: Any, tolerance: str | None
++) -> tuple[Any, str | None]:
++    """Store text answers trimmed and tolerance defaults handled by the caller."""
++    if qtype == "text":
++        return [item.strip() for item in correct], None
++    if qtype == "number":
++        return correct, tolerance
++    return correct, None
++
++
++def check_answer(qtype: str, option_count: int, answer: Any) -> Any:
++    """Validate an answer for a question. None (withdrawn) is always allowed."""
++    if answer is None:
++        return None
++    if qtype == "single":
++        if not (_is_int(answer) and 0 <= answer < option_count):
++            raise ValueError("answer must be the index of one option")
++        return answer
++    if qtype == "multiple":
++        if not isinstance(answer, list):
++            raise ValueError("answer must be a list of option indexes")
++        if not all(_is_int(i) and 0 <= i < option_count for i in answer):
++            raise ValueError("answer contains an option index that does not exist")
++        if len(set(answer)) != len(answer):
++            raise ValueError("answer must not repeat option indexes")
++        return answer
++    if qtype == "number":
++        if not isinstance(answer, str) or not _DECIMAL.match(answer):
++            raise ValueError("answer must be a decimal string")
++        return answer
++    if not isinstance(answer, str) or len(answer) > 500:
++        raise ValueError("answer must be a string of at most 500 characters")
++    return answer
++
++
++class QuestionIn(BaseModel):
++    model_config = ConfigDict(extra="forbid")
++
++    type: QuestionType
++    text: QuestionText
++    points: StrictInt = Field(ge=1, le=1000)
++    penalty: StrictInt = Field(default=0, ge=0)
++    options: list[OptionText] | None = None
++    correct: Any = None
++    tolerance: DecimalText | None = None
++
++    @model_validator(mode="after")
++    def _check(self) -> "QuestionIn":
++        if self.type == "number" and self.tolerance is None:
++            self.tolerance = "0"
++        check_question(
++            self.type,
++            self.points,
++            self.penalty,
++            self.options,
++            self.correct,
++            self.tolerance,
++        )
++        self.correct, self.tolerance = normalise_correct(
++            self.type, self.correct, self.tolerance
++        )
++        return self
++
++
++class QuizCreate(BaseModel):
++    model_config = ConfigDict(extra="forbid")
++
++    title: QuizTitle
++    opens_at: AwareDatetime
++    closes_at: AwareDatetime
++    time_limit_minutes: Annotated[StrictInt, Field(ge=1, le=600)]
++    max_attempts: Annotated[StrictInt, Field(ge=1, le=10)] = 1
++    pass_percent: Annotated[StrictInt, Field(ge=0, le=100)] = 50
++    scoring: Literal["best", "last", "average"] = "best"
++    show_results: Literal["immediately", "after_close"] = "immediately"
++    questions: list[QuestionIn] = Field(min_length=1)
++
++    @model_validator(mode="after")
++    def _check_window(self) -> "QuizCreate":
++        if self.closes_at <= self.opens_at:
++            raise ValueError("closes_at must be later than opens_at")
++        return self
++
++
++class AnswerBody(BaseModel):
++    model_config = ConfigDict(extra="forbid")
++
++    answer: Any
++
++
++class ExtensionBody(BaseModel):
++    model_config = ConfigDict(extra="forbid")
++
++    extra_minutes: Annotated[StrictInt, Field(ge=0, le=600)] = 0
++    extra_attempts: Annotated[StrictInt, Field(ge=0, le=10)] = 0
++
++
++class QuestionPatch(BaseModel):
++    """Fields that may be regraded. Unsent fields stay as they are."""
++
++    model_config = ConfigDict(extra="forbid")
++
++    correct: Any = None
++    tolerance: DecimalText | None = None
++    points: StrictInt | None = None
++    penalty: StrictInt | None = None
++    void: bool | None = None
++    keep_better: bool = False
++
++
++class OverrideBody(BaseModel):
++    model_config = ConfigDict(extra="forbid")
++
++    score: ScoreText
++
++
++class AnswerOut(BaseModel):
++    question_id: str
++    answer: Any
++    score: str | None
++
++
++class QuestionOut(BaseModel):
++    id: str
++    type: QuestionType
++    text: str
++    points: int
++    penalty: int
++    void: bool
++    options: list[str] | None
++    correct: Any = None
++    tolerance: str | None = None
++
++
++class QuizOut(BaseModel):
++    id: str
++    owner_id: str
++    title: str
++    opens_at: datetime
++    closes_at: datetime
++    time_limit_minutes: int
++    max_attempts: int
++    pass_percent: int
++    scoring: str
++    show_results: str
++    questions: list[QuestionOut]
++
++
++class RegradeOut(BaseModel):
++    question: QuestionOut
++    changed: int
++
++
++class ExtensionOut(BaseModel):
++    quiz_id: str
++    user_id: str
++    extra_minutes: int
++    extra_attempts: int
++
++
++class AttemptOut(BaseModel):
++    id: str
++    quiz_id: str
++    user_id: str
++    number: int
++    started_at: datetime
++    deadline: datetime
++    finished_at: datetime | None
++    status: str
++    answers: list[AnswerOut]
++    score: str | None
++    max_score: str
++    percent: str | None
++    passed: bool | None
++
++
++class ResultOut(BaseModel):
++    rank: int
++    user_id: str
++    email: str
++    attempts: int
++    score: str
++    percent: str
++    passed: bool
++
++
++def is_score_text(value: str) -> bool:
++    return bool(_SCORE.match(value))
+diff --git a/src/services/quiz_grading.py b/src/services/quiz_grading.py
+new file mode 100644
+index 0000000..8fb9f5f
+--- /dev/null
++++ b/src/services/quiz_grading.py
+@@ -0,0 +1,86 @@
++"""Pure grading rules for timed quizzes.
++
++All scores are integers in hundredths of a point (725 means "7.25"). Rounding is
++half up. Nothing here touches the database or the clock.
++"""
++
++from collections.abc import Iterable
++from dataclasses import dataclass
++from decimal import Decimal
++from typing import Any
++
++
++@dataclass(frozen=True)
++class QuestionRules:
++    type: str
++    points: int
++    penalty: int
++    options: list[str] | None
++    correct: Any
++    tolerance: str | None
++
++
++@dataclass(frozen=True)
++class Scored:
++    points: int
++    void: bool
++    score_h: int
++
++
++def normalize_text(value: str) -> str:
++    return " ".join(value.split()).casefold()
++
++
++def div_half_up(numerator: int, denominator: int) -> int:
++    """Integer division rounding halves up. Denominator must be positive."""
++    if numerator >= 0:
++        return (2 * numerator + denominator) // (2 * denominator)
++    return -div_half_up(-numerator, denominator)
++
++
++def grade_question(rules: QuestionRules, answer: Any) -> int:
++    """Score of one question in hundredths. Unanswered questions score 0."""
++    if answer is None:
++        return 0
++    if rules.type == "multiple":
++        chosen = set(answer)
++        correct = set(rules.correct)
++        net = len(chosen & correct) - len(chosen - correct)
++        if net <= 0:
++            return 0
++        return div_half_up(rules.points * net * 100, len(correct))
++
++    if rules.type == "single":
++        right = answer == rules.correct
++    elif rules.type == "number":
++        assert rules.tolerance is not None
++        difference = abs(Decimal(answer) - Decimal(rules.correct))
++        right = difference <= Decimal(rules.tolerance)
++    else:  # text
++        right = normalize_text(answer) in {normalize_text(c) for c in rules.correct}
++
++    return rules.points * 100 if right else -rules.penalty * 100
++
++
++def attempt_totals(items: Iterable[Scored]) -> tuple[int, int]:
++    """Return (score_h, max_score_h) for an attempt. Void questions count in neither."""
++    counted = [item for item in items if not item.void]
++    score_h = max(0, sum(item.score_h for item in counted))
++    max_h = 100 * sum(item.points for item in counted)
++    return score_h, max_h
++
++
++def percent_h(score_h: int, max_h: int) -> int:
++    """Percentage in hundredths of a percent, rounded half up. Requires max_h > 0."""
++    return div_half_up(score_h * 10000, max_h)
++
++
++def passed(score_h: int, max_h: int, pass_percent: int) -> bool:
++    """True when the unrounded percentage reaches the pass mark. False if max is 0."""
++    return max_h > 0 and score_h * 100 >= pass_percent * max_h
++
++
++def format_h(value: int) -> str:
++    sign = "-" if value < 0 else ""
++    magnitude = abs(value)
++    return f"{sign}{magnitude // 100}.{magnitude % 100:02d}"
+diff --git a/src/services/quiz_service.py b/src/services/quiz_service.py
+new file mode 100644
+index 0000000..d7844e3
+--- /dev/null
++++ b/src/services/quiz_service.py
+@@ -0,0 +1,667 @@
++import uuid
++from collections import defaultdict
++from dataclasses import dataclass
++from datetime import UTC, datetime, timedelta
++from decimal import ROUND_HALF_UP, Decimal
++from typing import Any
++
++from sqlalchemy import update
++from sqlalchemy.engine import CursorResult
++from sqlalchemy.exc import IntegrityError
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.core.exceptions import QuizError
++from src.models.quiz import (
++    AttemptAnswer,
++    AttemptOverride,
++    Quiz,
++    QuizAttempt,
++    QuizExtension,
++    QuizQuestion,
++)
++from src.models.user import User
++from src.repositories.quiz_repository import QuizRepository
++from src.schemas.quiz import (
++    AnswerOut,
++    AttemptOut,
++    ExtensionBody,
++    ExtensionOut,
++    OverrideBody,
++    QuestionOut,
++    QuestionPatch,
++    QuizCreate,
++    QuizOut,
++    RegradeOut,
++    ResultOut,
++    check_answer,
++    check_question,
++    normalise_correct,
++)
++from src.services.quiz_grading import (
++    QuestionRules,
++    Scored,
++    attempt_totals,
++    div_half_up,
++    format_h,
++    grade_question,
++    passed,
++    percent_h,
++)
++
++START_RETRIES = 3
++
++
++def as_utc(value: datetime) -> datetime:
++    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
++
++
++def _rules(question: QuizQuestion) -> QuestionRules:
++    return QuestionRules(
++        type=question.type,
++        points=question.points,
++        penalty=question.penalty,
++        options=question.options,
++        correct=question.correct,
++        tolerance=question.tolerance,
++    )
++
++
++def _question_out(question: QuizQuestion, owner: bool) -> QuestionOut:
++    return QuestionOut(
++        id=str(question.id),
++        type=question.type,
++        text=question.text,
++        points=question.points,
++        penalty=question.penalty,
++        void=question.void,
++        options=question.options,
++        correct=question.correct if owner else None,
++        tolerance=question.tolerance if owner else None,
++    )
++
++
++def _max_h(questions: list[QuizQuestion]) -> int:
++    return 100 * sum(q.points for q in questions if not q.void)
++
++
++@dataclass
++class _Totals:
++    score_h: int
++    max_h: int
++
++
++class QuizService:
++    def __init__(self, session: AsyncSession) -> None:
++        self._s = session
++        self._repo = QuizRepository(session)
++
++    # ------------------------------------------------------------------
++    # Shared helpers
++    # ------------------------------------------------------------------
++
++    async def _lock(self, quiz_id: uuid.UUID) -> None:
++        if not await self._repo.lock_quiz(quiz_id):
++            raise QuizError(404, "Quiz not found")
++
++    async def _quiz(self, quiz_id: uuid.UUID) -> Quiz:
++        quiz = await self._repo.get_quiz(quiz_id)
++        if quiz is None:
++            raise QuizError(404, "Quiz not found")
++        return quiz
++
++    async def _attempt(self, attempt_id: uuid.UUID) -> QuizAttempt:
++        attempt = await self._repo.get_attempt(attempt_id)
++        if attempt is None:
++            raise QuizError(404, "Attempt not found")
++        return attempt
++
++    @staticmethod
++    def _require_owner(quiz: Quiz, user: User) -> None:
++        if quiz.owner_id != user.id:
++            raise QuizError(403, "Only the quiz owner may do this")
++
++    @staticmethod
++    def _deadline_for(quiz: Quiz, started: datetime, extra_minutes: int) -> datetime:
++        limit = started + timedelta(minutes=quiz.time_limit_minutes + extra_minutes)
++        return min(limit, as_utc(quiz.closes_at))
++
++    async def _settle(
++        self, attempt: QuizAttempt, questions: list[QuizQuestion], now: datetime
++    ) -> None:
++        """Time out an in-progress attempt whose deadline has passed, and grade it."""
++        if attempt.status != "in_progress" or as_utc(attempt.deadline) > now:
++            return
++        result: CursorResult[Any] = await self._s.execute(  # type: ignore[assignment]
++            update(QuizAttempt)
++            .where(QuizAttempt.id == attempt.id, QuizAttempt.status == "in_progress")
++            .values(status="timed_out", finished_at=attempt.deadline)
++            .execution_options(synchronize_session=False)
++        )
++        if int(result.rowcount) == 1:
++            answers = (await self._repo.answers_for([attempt.id]))[attempt.id]
++            self._grade(questions, answers)
++        await self._s.commit()
++        await self._s.refresh(attempt)
++
++    async def _settle_quiz(
++        self, quiz_id: uuid.UUID, questions: list[QuizQuestion], now: datetime
++    ) -> None:
++        for attempt in await self._repo.in_progress_for_quiz(quiz_id):
++            await self._settle(attempt, questions, now)
++
++    @staticmethod
++    def _grade(
++        questions: list[QuizQuestion], answers: dict[uuid.UUID, AttemptAnswer]
++    ) -> None:
++        for question in questions:
++            row = answers[question.id]
++            row.graded_hundredths = grade_question(_rules(question), row.answer)
++
++    @staticmethod
++    def _scored(
++        questions: list[QuizQuestion],
++        answers: dict[uuid.UUID, AttemptAnswer],
++        overrides: dict[uuid.UUID, int],
++    ) -> list[Scored]:
++        items = []
++        for question in questions:
++            if question.id in overrides:
++                score_h = overrides[question.id]
++            else:
++                score_h = answers[question.id].graded_hundredths or 0
++            items.append(Scored(question.points, question.void, score_h))
++        return items
++
++    async def _finished_scores(
++        self, attempts: list[QuizAttempt], questions: list[QuizQuestion]
++    ) -> dict[uuid.UUID, int]:
++        ids = [a.id for a in attempts]
++        answers = await self._repo.answers_for(ids)
++        overrides = await self._repo.overrides_for(ids)
++        return {
++            a.id: attempt_totals(
++                self._scored(questions, answers[a.id], overrides[a.id])
++            )[0]
++            for a in attempts
++        }
++
++    async def _view(
++        self,
++        attempt: QuizAttempt,
++        quiz: Quiz,
++        questions: list[QuizQuestion],
++        viewer_is_owner: bool,
++        now: datetime,
++    ) -> AttemptOut:
++        answers = (await self._repo.answers_for([attempt.id]))[attempt.id]
++        overrides = (await self._repo.overrides_for([attempt.id]))[attempt.id]
++        finished = attempt.status != "in_progress"
++        reveal = finished and (
++            viewer_is_owner
++            or quiz.show_results == "immediately"
++            or now >= as_utc(quiz.closes_at)
++        )
++        max_h = _max_h(questions)
++
++        score: str | None = None
++        percent: str | None = None
++        passed_out: bool | None = None
++        if reveal:
++            score_h, _ = attempt_totals(self._scored(questions, answers, overrides))
++            score = format_h(score_h)
++            if max_h > 0:
++                percent = format_h(percent_h(score_h, max_h))
++            else:
++                percent = "0.00"
++            passed_out = passed(score_h, max_h, quiz.pass_percent)
++
++        answer_out: list[AnswerOut] = []
++        for question in questions:
++            row = answers[question.id]
++            answer_score = None
++            if reveal and not question.void:
++                h = overrides.get(question.id, row.graded_hundredths or 0)
++                answer_score = format_h(h)
++            answer_out.append(
++                AnswerOut(
++                    question_id=str(question.id), answer=row.answer, score=answer_score
++                )
++            )
++
++        return AttemptOut(
++            id=str(attempt.id),
++            quiz_id=str(attempt.quiz_id),
++            user_id=str(attempt.user_id),
++            number=attempt.number,
++            started_at=as_utc(attempt.started_at),
++            deadline=as_utc(attempt.deadline),
++            finished_at=as_utc(attempt.finished_at) if attempt.finished_at else None,
++            status=attempt.status,
++            answers=answer_out,
++            score=score,
++            max_score=format_h(max_h),
++            percent=percent,
++            passed=passed_out,
++        )
++
++    # ------------------------------------------------------------------
++    # Quizzes
++    # ------------------------------------------------------------------
++
++    async def create_quiz(
++        self, owner: User, body: QuizCreate, now: datetime
++    ) -> QuizOut:
++        quiz = Quiz(
++            id=uuid.uuid4(),
++            owner_id=owner.id,
++            title=body.title,
++            opens_at=as_utc(body.opens_at),
++            closes_at=as_utc(body.closes_at),
++            time_limit_minutes=body.time_limit_minutes,
++            max_attempts=body.max_attempts,
++            pass_percent=body.pass_percent,
++            scoring=body.scoring,
++            show_results=body.show_results,
++            created_at=now,
++        )
++        self._s.add(quiz)
++        for position, item in enumerate(body.questions):
++            self._s.add(
++                QuizQuestion(
++                    id=uuid.uuid4(),
++                    quiz_id=quiz.id,
++                    position=position,
++                    type=item.type,
++                    text=item.text,
++                    points=item.points,
++                    penalty=item.penalty,
++                    options=item.options,
++                    correct=item.correct,
++                    tolerance=item.tolerance,
++                    void=False,
++                )
++            )
++        await self._s.commit()
++        return await self.quiz_out(quiz.id, owner_view=True)
++
++    async def quiz_out(self, quiz_id: uuid.UUID, owner_view: bool) -> QuizOut:
++        quiz = await self._quiz(quiz_id)
++        questions = await self._repo.get_questions(quiz_id)
++        return QuizOut(
++            id=str(quiz.id),
++            owner_id=str(quiz.owner_id),
++            title=quiz.title,
++            opens_at=as_utc(quiz.opens_at),
++            closes_at=as_utc(quiz.closes_at),
++            time_limit_minutes=quiz.time_limit_minutes,
++            max_attempts=quiz.max_attempts,
++            pass_percent=quiz.pass_percent,
++            scoring=quiz.scoring,
++            show_results=quiz.show_results,
++            questions=[_question_out(q, owner=owner_view) for q in questions],
++        )
++
++    async def get_quiz(self, quiz_id: uuid.UUID, user: User) -> QuizOut:
++        quiz = await self._quiz(quiz_id)
++        return await self.quiz_out(quiz.id, owner_view=quiz.owner_id == user.id)
++
++    # ------------------------------------------------------------------
++    # Attempts
++    # ------------------------------------------------------------------
++
++    async def start_attempt(
++        self, quiz_id: uuid.UUID, user: User, now: datetime
++    ) -> AttemptOut:
++        for _ in range(START_RETRIES):
++            try:
++                attempt_id = await self._start_once(quiz_id, user, now)
++            except IntegrityError:
++                # A concurrent start won the race at the database; re-check against it.
++                await self._s.rollback()
++                continue
++            attempt = await self._attempt(attempt_id)
++            quiz = await self._quiz(quiz_id)
++            questions = await self._repo.get_questions(quiz_id)
++            return await self._view(attempt, quiz, questions, False, now)
++        raise QuizError(
++            409, "Another attempt is already in progress or no attempts are left"
++        )
++
++    async def _start_once(
++        self, quiz_id: uuid.UUID, user: User, now: datetime
++    ) -> uuid.UUID:
++        await self._lock(quiz_id)
++        quiz = await self._quiz(quiz_id)
++        self._forbid_owner(quiz, user)
++        if not as_utc(quiz.opens_at) <= now < as_utc(quiz.closes_at):
++            raise QuizError(409, "The quiz is not open")
++        questions = await self._repo.get_questions(quiz_id)
++
++        for existing in await self._repo.in_progress_for_user(quiz_id, user.id):
++            await self._settle(existing, questions, now)
++        if await self._repo.get_in_progress(quiz_id, user.id) is not None:
++            raise QuizError(409, "An attempt is already in progress")
++
++        extension = await self._repo.get_extension(quiz_id, user.id)
++        extra_minutes = extension.extra_minutes if extension else 0
++        extra_attempts = extension.extra_attempts if extension else 0
++        used = await self._repo.count_attempts(quiz_id, user.id)
++        if used >= quiz.max_attempts + extra_attempts:
++            raise QuizError(409, "No attempts are left")
++
++        attempt = QuizAttempt(
++            id=uuid.uuid4(),
++            quiz_id=quiz_id,
++            user_id=user.id,
++            number=used + 1,
++            started_at=now,
++            deadline=self._deadline_for(quiz, now, extra_minutes),
++            finished_at=None,
++            status="in_progress",
++            created_at=now,
++        )
++        self._s.add(attempt)
++        for question in questions:
++            self._s.add(
++                AttemptAnswer(
++                    attempt_id=attempt.id,
++                    question_id=question.id,
++                    answer=None,
++                    graded_hundredths=None,
++                )
++            )
++        await self._s.commit()
++        return attempt.id
++
++    @staticmethod
++    def _forbid_owner(quiz: Quiz, user: User) -> None:
++        if quiz.owner_id == user.id:
++            raise QuizError(403, "The owner cannot take their own quiz")
++
++    async def get_attempt(
++        self, attempt_id: uuid.UUID, user: User, now: datetime
++    ) -> AttemptOut:
++        attempt = await self._attempt(attempt_id)
++        quiz = await self._quiz(attempt.quiz_id)
++        is_owner = quiz.owner_id == user.id
++        if not is_owner and attempt.user_id != user.id:
++            raise QuizError(403, "This attempt belongs to someone else")
++        questions = await self._repo.get_questions(quiz.id)
++        await self._settle(attempt, questions, now)
++        return await self._view(attempt, quiz, questions, is_owner, now)
++
++    async def list_attempts(
++        self, quiz_id: uuid.UUID, user: User, now: datetime
++    ) -> list[AttemptOut]:
++        quiz = await self._quiz(quiz_id)
++        is_owner = quiz.owner_id == user.id
++        questions = await self._repo.get_questions(quiz_id)
++        await self._settle_quiz(quiz_id, questions, now)
++        rows = await self._repo.list_attempts(quiz_id, None if is_owner else user.id)
++        return [await self._view(a, quiz, questions, is_owner, now) for a, _ in rows]
++
++    async def save_answer(
++        self,
++        attempt_id: uuid.UUID,
++        question_id: uuid.UUID,
++        answer: Any,
++        user: User,
++        now: datetime,
++    ) -> AttemptOut:
++        attempt = await self._attempt(attempt_id)
++        await self._lock(attempt.quiz_id)
++        quiz = await self._quiz(attempt.quiz_id)
++        if attempt.user_id != user.id:
++            raise QuizError(403, "This attempt belongs to someone else")
++        questions = await self._repo.get_questions(quiz.id)
++        question = next((q for q in questions if q.id == question_id), None)
++        if question is None:
++            raise QuizError(404, "Question not found in this quiz")
++        await self._settle(attempt, questions, now)
++        if attempt.status != "in_progress":
++            raise QuizError(409, "The attempt is no longer in progress")
++        try:
++            value = check_answer(question.type, len(question.options or []), answer)
++        except ValueError as exc:
++            raise QuizError(422, str(exc)) from exc
++        row = (await self._repo.answers_for([attempt.id]))[attempt.id][question_id]
++        row.answer = value
++        await self._s.commit()
++        return await self._view(attempt, quiz, questions, False, now)
++
++    async def submit(
++        self, attempt_id: uuid.UUID, user: User, now: datetime
++    ) -> AttemptOut:
++        attempt = await self._attempt(attempt_id)
++        await self._lock(attempt.quiz_id)
++        quiz = await self._quiz(attempt.quiz_id)
++        if attempt.user_id != user.id:
++            raise QuizError(403, "This attempt belongs to someone else")
++        questions = await self._repo.get_questions(quiz.id)
++        await self._settle(attempt, questions, now)
++        if attempt.status != "in_progress":
++            raise QuizError(409, "The attempt is no longer in progress")
++        attempt.status = "submitted"
++        attempt.finished_at = now
++        self._grade(questions, (await self._repo.answers_for([attempt.id]))[attempt.id])
++        await self._s.commit()
++        return await self._view(attempt, quiz, questions, False, now)
++
++    # ------------------------------------------------------------------
++    # Extra time and attempts
++    # ------------------------------------------------------------------
++
++    async def set_extension(
++        self,
++        quiz_id: uuid.UUID,
++        user_id: uuid.UUID,
++        body: ExtensionBody,
++        user: User,
++        now: datetime,
++    ) -> ExtensionOut:
++        await self._lock(quiz_id)
++        quiz = await self._quiz(quiz_id)
++        self._require_owner(quiz, user)
++        if await self._repo.get_user(user_id) is None:
++            raise QuizError(404, "User not found")
++        questions = await self._repo.get_questions(quiz_id)
++        await self._settle_quiz(quiz_id, questions, now)
++
++        extension = await self._s.get(QuizExtension, (quiz_id, user_id))
++        if extension is None:
++            extension = QuizExtension(quiz_id=quiz_id, user_id=user_id)
++            self._s.add(extension)
++        extension.extra_minutes = body.extra_minutes
++        extension.extra_attempts = body.extra_attempts
++
++        for attempt in await self._repo.in_progress_for_user(quiz_id, user_id):
++            attempt.deadline = self._deadline_for(
++                quiz, as_utc(attempt.started_at), body.extra_minutes
++            )
++        await self._s.commit()
++        await self._settle_quiz(quiz_id, questions, now)
++        return ExtensionOut(
++            quiz_id=str(quiz_id),
++            user_id=str(user_id),
++            extra_minutes=body.extra_minutes,
++            extra_attempts=body.extra_attempts,
++        )
++
++    # ------------------------------------------------------------------
++    # Regrading
++    # ------------------------------------------------------------------
++
++    async def regrade(
++        self,
++        quiz_id: uuid.UUID,
++        question_id: uuid.UUID,
++        body: QuestionPatch,
++        user: User,
++        now: datetime,
++    ) -> RegradeOut:
++        sent = body.model_fields_set
++        if body.keep_better and "points" in sent:
++            raise QuizError(422, "keep_better cannot be combined with points")
++        await self._lock(quiz_id)
++        quiz = await self._quiz(quiz_id)
++        self._require_owner(quiz, user)
++        questions = await self._repo.get_questions(quiz_id)
++        question = next((q for q in questions if q.id == question_id), None)
++        if question is None:
++            raise QuizError(404, "Question not found in this quiz")
++
++        new_values: dict[str, Any] = {
++            "points": question.points,
++            "penalty": question.penalty,
++            "correct": question.correct,
++            "tolerance": question.tolerance,
++            "void": question.void,
++        }
++        for field in ("points", "penalty", "correct", "tolerance", "void"):
++            if field in sent:
++                value = getattr(body, field)
++                if value is None:
++                    raise QuizError(422, f"{field} cannot be null")
++                new_values[field] = value
++        correct, tolerance = normalise_correct(
++            question.type, new_values["correct"], new_values["tolerance"]
++        )
++        try:
++            check_question(
++                question.type,
++                new_values["points"],
++                new_values["penalty"],
++                question.options,
++                correct,
++                tolerance,
++            )
++        except ValueError as exc:
++            raise QuizError(422, str(exc)) from exc
++
++        await self._settle_quiz(quiz_id, questions, now)
++        finished = await self._repo.finished_for_quiz(quiz_id)
++        ids = [a.id for a in finished]
++        answers = await self._repo.answers_for(ids)
++        before = await self._finished_scores(finished, questions)
++
++        question.points = new_values["points"]
++        question.penalty = new_values["penalty"]
++        question.correct = correct
++        question.tolerance = tolerance
++        question.void = new_values["void"]
++        rules = _rules(question)
++        for attempt_id in ids:
++            row = answers[attempt_id][question_id]
++            new_h = grade_question(rules, row.answer)
++            if body.keep_better and new_h < (row.graded_hundredths or 0):
++                continue
++            row.graded_hundredths = new_h
++
++        after = await self._finished_scores(finished, questions)
++        changed = sum(1 for a in ids if before[a] != after[a])
++        await self._s.commit()
++        return RegradeOut(question=_question_out(question, owner=True), changed=changed)
++
++    async def set_override(
++        self,
++        attempt_id: uuid.UUID,
++        question_id: uuid.UUID,
++        body: OverrideBody,
++        user: User,
++        now: datetime,
++    ) -> AttemptOut:
++        attempt = await self._attempt(attempt_id)
++        await self._lock(attempt.quiz_id)
++        quiz = await self._quiz(attempt.quiz_id)
++        self._require_owner(quiz, user)
++        questions = await self._repo.get_questions(quiz.id)
++        question = next((q for q in questions if q.id == question_id), None)
++        if question is None:
++            raise QuizError(404, "Question not found in this quiz")
++        await self._settle(attempt, questions, now)
++        if attempt.status == "in_progress":
++            raise QuizError(409, "The attempt is still in progress")
++        score_h = (Decimal(body.score) * 100).to_integral_value(rounding=ROUND_HALF_UP)
++        if not 0 <= int(score_h) <= question.points * 100:
++            raise QuizError(422, "score must be between 0 and the question's points")
++        override = await self._repo.get_override(attempt_id, question_id)
++        if override is None:
++            override = AttemptOverride(attempt_id=attempt_id, question_id=question_id)
++            self._s.add(override)
++        override.score_hundredths = int(score_h)
++        await self._s.commit()
++        return await self._view(attempt, quiz, questions, True, now)
++
++    async def delete_override(
++        self, attempt_id: uuid.UUID, question_id: uuid.UUID, user: User, now: datetime
++    ) -> AttemptOut:
++        attempt = await self._attempt(attempt_id)
++        await self._lock(attempt.quiz_id)
++        quiz = await self._quiz(attempt.quiz_id)
++        self._require_owner(quiz, user)
++        questions = await self._repo.get_questions(quiz.id)
++        if not any(q.id == question_id for q in questions):
++            raise QuizError(404, "Question not found in this quiz")
++        await self._settle(attempt, questions, now)
++        override = await self._repo.get_override(attempt_id, question_id)
++        if override is None:
++            raise QuizError(404, "No hand-set score for this question")
++        await self._s.delete(override)
++        await self._s.commit()
++        return await self._view(attempt, quiz, questions, True, now)
++
++    # ------------------------------------------------------------------
++    # Results
++    # ------------------------------------------------------------------
++
++    async def results(
++        self, quiz_id: uuid.UUID, user: User, now: datetime
++    ) -> list[ResultOut]:
++        quiz = await self._quiz(quiz_id)
++        self._require_owner(quiz, user)
++        questions = await self._repo.get_questions(quiz_id)
++        await self._settle_quiz(quiz_id, questions, now)
++
++        finished = await self._repo.finished_for_quiz(quiz_id)
++        scores = await self._finished_scores(finished, questions)
++        emails: dict[uuid.UUID, str] = {}
++        per_student: dict[uuid.UUID, list[tuple[int, int]]] = defaultdict(list)
++        for attempt in finished:
++            per_student[attempt.user_id].append((attempt.number, scores[attempt.id]))
++            if attempt.user_id not in emails:
++                student = await self._repo.get_user(attempt.user_id)
++                emails[attempt.user_id] = student.email if student else ""
++
++        max_h = _max_h(questions)
++        rows: list[tuple[int, uuid.UUID, int]] = []
++        for student_id, entries in per_student.items():
++            entries.sort()
++            values = [score for _, score in entries]
++            if quiz.scoring == "best":
++                score_h = max(values)
++            elif quiz.scoring == "last":
++                score_h = entries[-1][1]
++            else:
++                score_h = div_half_up(sum(values), len(values))
++            rows.append((score_h, student_id, len(values)))
++
++        rows.sort(key=lambda r: (-r[0], emails[r[1]]))
++        results: list[ResultOut] = []
++        for score_h, student_id, attempts in rows:
++            rank = 1 + sum(1 for other in rows if other[0] > score_h)
++            if max_h > 0:
++                percent = format_h(percent_h(score_h, max_h))
++            else:
++                percent = "0.00"
++            results.append(
++                ResultOut(
++                    rank=rank,
++                    user_id=str(student_id),
++                    email=emails[student_id],
++                    attempts=attempts,
++                    score=format_h(score_h),
++                    percent=percent,
++                    passed=passed(score_h, max_h, quiz.pass_percent),
++                )
++            )
++        return results
+diff --git a/tests/bdd/conftest.py b/tests/bdd/conftest.py
+index c6bd0bf..aca045f 100644
+--- a/tests/bdd/conftest.py
++++ b/tests/bdd/conftest.py
+@@ -67,6 +67,15 @@ def sync_client(bdd_engine):
+ def clean_bdd_db(bdd_engine):
+     yield
+     conn = sqlite3.connect(BDD_TEST_DB_PATH)
+-    conn.execute("DELETE FROM users")
++    for table in (
++        "attempt_overrides",
++        "attempt_answers",
++        "quiz_attempts",
++        "quiz_extensions",
++        "quiz_questions",
++        "quizzes",
++        "users",
++    ):
++        conn.execute(f"DELETE FROM {table}")
+     conn.commit()
+     conn.close()
+diff --git a/tests/bdd/features/quizzes.feature b/tests/bdd/features/quizzes.feature
+new file mode 100644
+index 0000000..746ce70
+--- /dev/null
++++ b/tests/bdd/features/quizzes.feature
+@@ -0,0 +1,475 @@
++Feature: Timed quizzes
++  As a signed-in user
++  I want to create timed quizzes and take the quizzes of others
++  So that answers are graded fairly, with extra time and regrading where needed
++
++  # ---------------------------------------------------------------------------
++  # Access and time
++  # ---------------------------------------------------------------------------
++
++  Scenario: Quiz features are closed to visitors who are not signed in
++    Given the visitor is not signed in
++    When the visitor tries to create a quiz, view a quiz, or start an attempt
++    Then each request is refused
++    And the visitor is told authentication is required
++
++  Scenario: The time supplied with each request decides whether a quiz is open
++    Given "owner@example.com" has created a quiz that opens at 10:00 UTC on 2027-03-01
++    And the real clock is past 10:00 UTC on 2027-03-01
++    When "student@example.com" starts an attempt at a stated time of 09:59 UTC on 2027-03-01
++    Then the attempt is refused because the quiz is not open yet
++
++  Scenario: A time without a UTC offset is refused
++    Given "owner@example.com" is signed in
++    When the owner creates a quiz with an opening time of "2027-03-01T10:00:00" and no UTC offset
++    Then the quiz is refused
++    And the owner is told the time must include a UTC offset
++
++  Scenario: Every time in a response is given in UTC
++    Given "owner@example.com" has created a quiz that opens at 12:00 +02:00 on 2027-03-01
++    When the owner views the quiz
++    Then the opening time is reported as 10:00 UTC on 2027-03-01
++
++  # ---------------------------------------------------------------------------
++  # Creating a quiz
++  # ---------------------------------------------------------------------------
++
++  Scenario: A signed-in user creates a quiz with its questions
++    Given "owner@example.com" is signed in
++    When the owner creates a quiz titled "Safety basics" with three questions
++    Then the quiz is created with an identifier and the owner's identifier
++    And every question has an identifier and is not void
++    And the questions keep the order in which they were given
++
++  Scenario Outline: A quiz is refused when a setting is invalid
++    Given "owner@example.com" is signed in
++    When the owner creates a quiz with <problem>
++    Then the quiz is refused
++    And the owner is told which setting is invalid
++
++    Examples:
++      | problem                                              |
++      | a blank title                                        |
++      | a title longer than 200 characters                   |
++      | a closing time that is not later than opening time   |
++      | a time limit of 0 minutes                            |
++      | a time limit of 601 minutes                          |
++      | 11 attempts allowed                                  |
++      | a pass mark of 101 percent                           |
++      | no questions                                         |
++      | a single-choice question with only one option        |
++      | a single-choice question whose correct option is out of range |
++      | a multiple-choice question with a penalty            |
++      | a multiple-choice question with no correct option    |
++      | a number question whose answer has 10 digits before the point |
++      | a number question with a negative tolerance          |
++      | a text question with a blank accepted answer         |
++      | a question whose penalty is more than its points     |
++      | a question with a text longer than 1000 characters   |
++      | a question of an unknown type                        |
++
++  Scenario: Students see the questions but not the correct answers
++    Given "owner@example.com" has created a quiz with a single-choice question whose correct option is 2
++    When "student@example.com" views the quiz
++    Then the question and its options are shown
++    And the correct answer is not shown
++
++  Scenario: The owner sees the correct answers
++    Given "owner@example.com" has created a quiz with a single-choice question whose correct option is 2
++    When the owner views the quiz
++    Then the correct answer is shown
++
++  # ---------------------------------------------------------------------------
++  # Grading
++  # ---------------------------------------------------------------------------
++
++  Scenario Outline: Single-choice questions score points when right and lose the penalty when wrong
++    Given a single-choice question worth <points> points with a penalty of <penalty>, correct option 1
++    When the student answers option <answer>
++    Then the question scores <score>
++
++    Examples:
++      | points | penalty | answer | score  |
++      | 10     | 0       | 1      | "10.00" |
++      | 10     | 3       | 0      | "-3.00" |
++      | 10     | 0       | 0      | "0.00"  |
++
++  Scenario: A number question accepts answers within the tolerance
++    Given a number question worth 8 points with correct value "2.5" and tolerance "0.1"
++    When the student answers "2.6"
++    Then the question scores "8.00"
++    When the student answers "2.61"
++    Then the question scores "0.00"
++
++  Scenario: A text question ignores case and spacing at the ends and between words
++    Given a text question worth 5 points accepting "Red  Fox" and "blue"
++    When the student answers "  red fox "
++    Then the question scores "5.00"
++    When the student answers "BLUE"
++    Then the question scores "5.00"
++    When the student answers "red"
++    Then the question scores "0.00"
++
++  Scenario Outline: Multiple-choice questions give partial credit and never go below zero
++    Given a multiple-choice question worth 9 points with correct options 0, 1 and 2
++    When the student chooses <chosen>
++    Then the question scores <score>
++
++    Examples:
++      | chosen      | score   |
++      | 0, 1        | "6.00"  |
++      | 0, 1, 2     | "9.00"  |
++      | 0, 3        | "0.00"  |
++      | 0, 1, 3, 4  | "0.00"  |
++      | none        | "0.00"  |
++
++  Scenario: Unanswered questions score nothing
++    Given a single-choice question worth 4 points with a penalty of 1
++    When the student does not answer it
++    Then the question scores "0.00"
++
++  Scenario: The attempt total is never below zero
++    Given a quiz with a question worth 5 points with a penalty of 5, answered wrongly
++    And a question worth 2 points answered correctly
++    When the attempt is finished
++    Then the score is "0.00"
++
++  Scenario: Void questions count in neither the score nor the maximum
++    Given a quiz with a question worth 10 points answered correctly
++    And a second question worth 10 points that the owner has voided
++    When the attempt is finished
++    Then the score is "10.00"
++    And the maximum score is "10.00"
++    And the voided question's answer shows no score
++
++  Scenario: The percentage is rounded half up and passing uses the unrounded value
++    Given a quiz with a pass mark of 50 percent, with a maximum score of 300 points
++    When the student finishes with a score of 149.99 points
++    Then the percentage is "50.00"
++    And the attempt is not passed
++
++  Scenario: A quiz with no scoring points reports zero percent and no pass
++    Given a quiz whose only questions are void
++    When the student finishes an attempt
++    Then the percentage is "0.00"
++    And the attempt is not passed
++
++  # ---------------------------------------------------------------------------
++  # Starting, answering and finishing attempts
++  # ---------------------------------------------------------------------------
++
++  Scenario: A student starts an attempt that ends at the time limit
++    Given a quiz open from 10:00 to 12:00 UTC with a time limit of 30 minutes
++    When "student@example.com" starts an attempt at 10:05 UTC
++    Then the attempt is in progress
++    And the attempt ends at 10:35 UTC
++    And the attempt is numbered 1
++
++  Scenario: The attempt's end is never later than the closing time
++    Given a quiz open from 10:00 to 10:20 UTC with a time limit of 30 minutes
++    When "student@example.com" starts an attempt at 10:05 UTC
++    Then the attempt ends at 10:20 UTC
++
++  Scenario: An attempt cannot be started before the quiz opens or after it closes
++    Given a quiz open from 10:00 to 12:00 UTC
++    When "student@example.com" tries to start an attempt at 09:59 UTC
++    Then the attempt is refused because the quiz is not open
++    When "student@example.com" tries to start an attempt at 12:00 UTC
++    Then the attempt is refused because the quiz is closed
++
++  Scenario: The owner cannot take their own quiz
++    Given "owner@example.com" has created an open quiz
++    When the owner tries to start an attempt
++    Then the attempt is refused
++    And the owner is told they cannot take their own quiz
++
++  Scenario: A student can have only one attempt in progress
++    Given "student@example.com" has an attempt in progress on an open quiz
++    When the student tries to start another attempt on the same quiz
++    Then the attempt is refused because one is already in progress
++
++  Scenario: Several simultaneous starts give exactly one attempt
++    Given "student@example.com" has no attempts on an open quiz
++    When the student sends five requests to start an attempt at the same moment
++    Then exactly one attempt is created
++    And the other four requests are refused because one is already in progress
++
++  Scenario: Attempts are limited to the maximum, however they ended
++    Given an open quiz allowing 2 attempts
++    And "student@example.com" has submitted one attempt and let the other time out
++    When the student tries to start a third attempt
++    Then the attempt is refused because no attempts are left
++
++  Scenario: A student saves, replaces and withdraws answers
++    Given "student@example.com" has an attempt in progress with a single-choice question
++    When the student saves option 2 as the answer
++    And the student replaces it with option 0
++    Then the answer is option 0
++    When the student withdraws the answer
++    Then the question has no answer
++
++  Scenario: An answer that does not fit its question is refused
++    Given "student@example.com" has an attempt in progress with a single-choice question of two options
++    When the student saves option 5 as the answer
++    Then the answer is refused
++    And the student is told the answer does not fit the question
++
++  Scenario: An answer to a question outside the quiz is refused
++    Given "student@example.com" has an attempt in progress
++    When the student saves an answer to a question from another quiz
++    Then the answer is refused because the question is not in this quiz
++
++  Scenario: Submitting ends the attempt and grades it
++    Given "student@example.com" has an attempt in progress with one correct answer worth 4 points
++    When the student submits the attempt
++    Then the attempt is submitted
++    And the score is "4.00"
++    And no further answers or submissions are accepted
++
++  Scenario: A student cannot change another student's attempt
++    Given "student@example.com" has an attempt in progress
++    When "other@example.com" tries to answer or submit that attempt
++    Then the request is refused because the attempt belongs to someone else
++
++  Scenario: An attempt that reaches its deadline is timed out and keeps the answers given so far
++    Given "student@example.com" has an attempt that ends at 10:35 UTC with an answer saved
++    When the time is 10:35 UTC or later
++    Then the attempt is timed out
++    And its finishing time is 10:35 UTC
++    And the saved answer is kept and graded
++
++  Scenario: Answering after the deadline is refused and the attempt is marked timed out
++    Given "student@example.com" has an attempt that ends at 10:35 UTC
++    When the student tries to save an answer at 10:36 UTC
++    Then the answer is refused because the attempt is no longer in progress
++    And the attempt is shown as timed out
++
++  Scenario: An attempt is shown as timed out wherever it is looked at
++    Given "student@example.com" has an attempt that ends at 10:35 UTC
++    When the owner views the attempt at 10:40 UTC
++    Then the attempt is shown as timed out
++
++  # ---------------------------------------------------------------------------
++  # Who may see attempts and scores
++  # ---------------------------------------------------------------------------
++
++  Scenario: A student and the quiz owner can view an attempt, and nobody else can
++    Given "student@example.com" has a submitted attempt on a quiz owned by "owner@example.com"
++    When "student@example.com" views the attempt
++    Then the attempt is shown
++    When "owner@example.com" views the attempt
++    Then the attempt is shown
++    When "other@example.com" views the attempt
++    Then the request is refused
++
++  Scenario: The owner lists every attempt, and a student lists only their own
++    Given "a@example.com" and "b@example.com" have attempts on a quiz owned by "owner@example.com"
++    And "a@example.com" has two attempts
++    When the owner lists the attempts
++    Then all attempts are listed ordered by email and then by attempt number
++    When "a@example.com" lists the attempts
++    Then only their own two attempts are listed in attempt order
++
++  Scenario: Scores are hidden while an attempt is in progress
++    Given "student@example.com" has an attempt in progress
++    When the student views the attempt
++    Then the score, percentage and pass result are not shown
++    And the maximum score is shown
++
++  Scenario: Scores appear as soon as the attempt is submitted when results are immediate
++    Given a quiz that shows results immediately
++    And "student@example.com" has submitted an attempt
++    When the student views the attempt
++    Then the score is shown
++
++  Scenario: Scores stay hidden from students until the quiz closes when results are shown after close
++    Given a quiz that shows results after close, closing at 12:00 UTC
++    And "student@example.com" has submitted an attempt at 10:30 UTC
++    When the student views the attempt at 11:59 UTC
++    Then the score is not shown
++    When the student views the attempt at 12:00 UTC
++    Then the score is shown
++
++  Scenario: The owner sees scores as soon as an attempt is finished, even with results after close
++    Given a quiz that shows results after close, closing at 12:00 UTC
++    And "student@example.com" has submitted an attempt at 10:30 UTC
++    When the owner views the attempt at 10:31 UTC
++    Then the score is shown
++
++  # ---------------------------------------------------------------------------
++  # Extra time and extra attempts
++  # ---------------------------------------------------------------------------
++
++  Scenario: Extra minutes apply to a later attempt and to one in progress
++    Given a quiz with a time limit of 30 minutes, closing at 14:00 UTC
++    And "student@example.com" has an attempt in progress that started at 10:00 UTC
++    When the owner gives the student 15 extra minutes at 10:05 UTC
++    Then the attempt in progress ends at 10:45 UTC
++    When the student later starts another attempt at 11:00 UTC
++    Then that attempt ends at 11:45 UTC
++
++  Scenario: Extra minutes never move a deadline past the closing time
++    Given a quiz with a time limit of 30 minutes, closing at 10:20 UTC
++    And "student@example.com" has an attempt in progress that started at 10:00 UTC
++    When the owner gives the student 60 extra minutes at 10:05 UTC
++    Then the attempt in progress ends at 10:20 UTC
++
++  Scenario: Giving extra time again replaces what was given before
++    Given "student@example.com" has been given 20 extra minutes
++    When the owner gives the student 5 extra minutes
++    Then the student has 5 extra minutes
++
++  Scenario: Extra attempts raise the attempt limit
++    Given an open quiz allowing 1 attempt
++    And the owner has given "student@example.com" 1 extra attempt
++    When "student@example.com" starts and submits one attempt
++    And the student starts a second attempt
++    Then the second attempt is created
++
++  Scenario: Shortening time for an attempt that is already past its deadline times it out
++    Given "student@example.com" has an attempt in progress that started at 10:00 UTC with 30 minutes
++    And the owner has given the student 20 extra minutes
++    When the owner takes the extra minutes away at 10:40 UTC
++    Then the attempt is timed out
++    And its finishing time is 10:30 UTC
++
++  Scenario: Extra time does not change a finished attempt
++    Given "student@example.com" has a submitted attempt that ended at 10:20 UTC
++    When the owner gives the student 30 extra minutes at 11:00 UTC
++    Then the attempt still ends at 10:20 UTC
++
++  Scenario: Only the owner can give extra time
++    Given "owner@example.com" owns a quiz
++    When "other@example.com" tries to give "student@example.com" extra minutes
++    Then the request is refused because only the quiz owner may do this
++
++  # ---------------------------------------------------------------------------
++  # Regrading
++  # ---------------------------------------------------------------------------
++
++  Scenario: Regrading a question updates the finished attempts and reports how many changed
++    Given two finished attempts on a quiz, both answering a question wrongly
++    And one of them answered a different question, which does not change
++    When the owner regrades the question so that the wrong answer is now right
++    Then the response reports 2 attempts changed
++    And both finished attempts show the new score for that question
++
++  Scenario: Attempts still in progress are graded with the questions as they are when they finish
++    Given "student@example.com" has an attempt in progress with a right answer to a question
++    When the owner changes the question so that the answer is now wrong
++    And the student submits the attempt
++    Then the attempt is graded with the question as it is at submission
++
++  Scenario: Keeping the better score leaves higher earlier scores in place
++    Given two finished attempts with scores 4 and 0 for a question worth 4 points
++    When the owner regrades the question with keep the better score and a penalty of 2
++    Then the first attempt keeps its score of 4
++    And the second attempt is graded as 0
++    And the response reports that no attempt changed
++
++  Scenario: Keeping the better score cannot be combined with changing points
++    Given a finished attempt on a quiz
++    When the owner regrades a question with keep the better score and a new number of points
++    Then the regrade is refused
++
++  Scenario: Regrading must still follow the rules for questions
++    Given a multiple-choice question with a penalty of 0
++    When the owner regrades it with a penalty of 1
++    Then the regrade is refused
++
++  Scenario: Voiding a question removes it from scores, and un-voiding restores it
++    Given a finished attempt where a question worth 5 points was answered correctly
++    When the owner voids the question
++    Then the attempt score excludes the 5 points
++    When the owner restores the question
++    Then the attempt score includes the 5 points again
++
++  Scenario: Only the owner can regrade a question
++    Given "owner@example.com" owns a quiz
++    When "student@example.com" tries to change a question
++    Then the request is refused because only the quiz owner may do this
++
++  # ---------------------------------------------------------------------------
++  # Scores set by hand
++  # ---------------------------------------------------------------------------
++
++  Scenario: The owner sets a question's score by hand in a finished attempt
++    Given a finished attempt where a question worth 10 points scored 0
++    When the owner sets that question's score to "7.50"
++    Then the attempt score includes "7.50" for that question
++
++  Scenario: A hand-set score is not changed by regrading
++    Given a finished attempt where the owner has set a question's score to "7.50"
++    When the owner regrades that question with a penalty of 1 and the answer is wrong
++    Then the question still scores "7.50"
++
++  Scenario: Removing a hand-set score restores the graded score, including regrading since
++    Given a finished attempt where the owner has set a question's score to "7.50"
++    And the owner has since regraded the question so that its graded score is "2.00"
++    When the owner removes the hand-set score
++    Then the question scores "2.00"
++
++  Scenario: A hand-set score must be within the question's points
++    Given a finished attempt on a question worth 10 points
++    When the owner sets the score to "10.01"
++    Then the score is refused
++    When the owner sets the score to "10.00"
++    Then the score is accepted
++
++  Scenario: A hand-set score cannot be set on an attempt still in progress
++    Given "student@example.com" has an attempt in progress
++    When the owner tries to set a score on a question
++    Then the request is refused because the attempt is not finished
++
++  Scenario: Removing a hand-set score that does not exist is refused
++    Given a finished attempt with no hand-set scores
++    When the owner tries to remove a hand-set score
++    Then the request is refused because there is none
++
++  Scenario: Only the owner can set or remove hand-set scores
++    Given a finished attempt on a quiz owned by "owner@example.com"
++    When "student@example.com" tries to set a score by hand
++    Then the request is refused because only the quiz owner may do this
++
++  # ---------------------------------------------------------------------------
++  # Results
++  # ---------------------------------------------------------------------------
++
++  Scenario: Results rank students by their best score
++    Given a quiz that counts the best attempt
++    And "a@example.com" has finished attempts with scores 8 and 5
++    And "b@example.com" has finished attempts with scores 6 and 8
++    And "c@example.com" has finished attempts with score 6
++    When the owner views the results
++    Then the results list "a@example.com", "b@example.com", "c@example.com" with ranks 1, 1, 3
++    And each result shows the number of finished attempts
++
++  Scenario: Results use the last attempt when that is how the quiz scores
++    Given a quiz that counts the last attempt
++    And "a@example.com" has finished attempts numbered 1 with score 9 and 2 with score 4
++    When the owner views the results
++    Then "a@example.com" has a score of "4.00"
++
++  Scenario: Results use the average when that is how the quiz scores
++    Given a quiz that counts the average attempt
++    And "a@example.com" has finished attempts with scores 5 and 6
++    When the owner views the results
++    Then "a@example.com" has a score of "5.50"
++
++  Scenario: Equal scores share a rank and are listed by email
++    Given a quiz that counts the best attempt
++    And "z@example.com" and "b@example.com" each have a best score of 7
++    And "m@example.com" has a best score of 9
++    When the owner views the results
++    Then the results list "m@example.com", "b@example.com", "z@example.com" with ranks 1, 2, 2
++
++  Scenario: Only students with a finished attempt appear in results
++    Given "a@example.com" has a submitted attempt
++    And "b@example.com" has an attempt still in progress
++    When the owner views the results
++    Then only "a@example.com" is listed
++
++  Scenario: Only the owner can view results
++    Given "owner@example.com" owns a quiz
++    When "student@example.com" tries to view the results
++    Then the request is refused because only the quiz owner may do this
+diff --git a/tests/bdd/test_quizzes_bdd.py b/tests/bdd/test_quizzes_bdd.py
+new file mode 100644
+index 0000000..5f05045
+--- /dev/null
++++ b/tests/bdd/test_quizzes_bdd.py
+@@ -0,0 +1,1889 @@
++# ruff: noqa: E501 - step patterns mirror the Gherkin text, which is long
++"""BDD step definitions for quizzes.feature.
++
++All steps are synchronous (see tests/bdd/conftest.py). A scenario-scoped Context
++holds the signed-in users, the quiz under construction and the last response.
++Quiz creation is deferred until a step needs the quiz, so "Given" steps can
++describe the quiz before it exists.
++"""
++
++import asyncio
++import re
++from dataclasses import dataclass, field
++from datetime import datetime, timedelta
++from typing import Any
++
++import httpx
++import pytest
++from pytest_bdd import given, parsers, scenarios, then, when
++from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
++from sqlalchemy.pool import NullPool
++from starlette.testclient import TestClient
++
++from src.db.session import get_db
++from src.main import app
++from tests.bdd.conftest import BDD_TEST_DATABASE_URL
++
++scenarios("features/quizzes.feature")
++
++DAY = "2027-03-01"
++START_NOW = datetime.fromisoformat(f"{DAY}T10:00:00+00:00")
++OWNER = "owner@example.com"
++STUDENT = "student@example.com"
++OTHER = "other@example.com"
++PASSWORD = "ValidPass1"
++RESULTS_BANK = [{"type": "single", "points": p, "correct": 1} for p in range(1, 11)]
++
++
++# ---------------------------------------------------------------------------
++# Context
++# ---------------------------------------------------------------------------
++
++
++def parse_when(text: str) -> datetime:
++    """'10:05 UTC', '12:00 +02:00 on 2027-03-01', '09:59 UTC on 2027-03-01'."""
++    text = text.replace("a stated time of ", "").replace(" or later", "").strip()
++    match = re.fullmatch(
++        r"(\d{2}):(\d{2})(?: (UTC|[+-]\d{2}:\d{2}))?(?: on (\d{4}-\d{2}-\d{2}))?", text
++    )
++    if match is None:
++        raise ValueError(f"unreadable time: {text!r}")
++    hour, minute, offset, day = match.groups()
++    offset = "+00:00" if offset in (None, "UTC") else offset
++    return datetime.fromisoformat(f"{day or DAY}T{hour}:{minute}:00{offset}")
++
++
++def _question_payload(spec: dict[str, Any]) -> dict[str, Any]:
++    body: dict[str, Any] = {
++        "type": spec["type"],
++        "text": spec.get("text", "Question"),
++        "points": spec["points"],
++        "penalty": spec.get("penalty", 0),
++    }
++    if spec["type"] in ("single", "multiple"):
++        body["options"] = spec.get("options", ["A", "B", "C"])
++    if spec["type"] == "number":
++        body["tolerance"] = spec.get("tolerance", "0")
++    body["correct"] = spec["correct"]
++    return body
++
++
++@dataclass
++class Context:
++    client: TestClient
++    now: datetime = START_NOW
++    tokens: dict[str, dict[str, str]] = field(default_factory=dict)
++    user_ids: dict[str, str] = field(default_factory=dict)
++    settings: dict[str, Any] = field(default_factory=dict)
++    questions: list[dict[str, Any]] = field(default_factory=list)
++    plan: list[dict[str, Any]] = field(default_factory=list)
++    answers: dict[int, Any] = field(default_factory=dict)
++    quiz_id: str | None = None
++    question_ids: list[str] = field(default_factory=list)
++    quiz: dict[str, Any] | None = None
++    attempt_id: str | None = None
++    attempt: dict[str, Any] | None = None
++    response: httpx.Response | None = None
++    responses: list[httpx.Response] = field(default_factory=list)
++    results: list[dict[str, Any]] | None = None
++    pinned: bool = False
++    statuses: list[int] = field(default_factory=list)
++
++    # -- users and requests -------------------------------------------------
++
++    def headers(self, email: str) -> dict[str, str]:
++        if email not in self.tokens:
++            self.client.post(
++                "/api/v1/auth/register", json={"email": email, "password": PASSWORD}
++            )
++            login = self.client.post(
++                "/api/v1/auth/login", json={"email": email, "password": PASSWORD}
++            )
++            header = {"Authorization": f"Bearer {login.json()['access_token']}"}
++            self.tokens[email] = header
++            me = self.client.get("/api/v1/auth/me", headers=header)
++            self.user_ids[email] = me.json()["id"]
++        return self.tokens[email]
++
++    def request(
++        self,
++        method: str,
++        path: str,
++        email: str | None = None,
++        body: Any = None,
++        when: datetime | None = None,
++    ) -> httpx.Response:
++        params = {"now": (when or self.now).isoformat()}
++        headers = self.headers(email) if email else {}
++        if body is None:
++            response = self.client.request(method, path, params=params, headers=headers)
++        else:
++            response = self.client.request(
++                method, path, params=params, headers=headers, json=body
++            )
++        self.response = response
++        self.responses.append(response)
++        return response
++
++    # -- quiz construction ----------------------------------------------------
++
++    def settings_with(self, **changes: Any) -> None:
++        self.settings.update(changes)
++
++    def build(self) -> None:
++        """Create the quiz (once) from the current settings and questions."""
++        if self.quiz_id is not None:
++            return
++        questions = self.questions or [{"type": "single", "points": 5, "correct": 1}]
++        s = {
++            "opens_at": f"{DAY}T00:00:00+00:00",
++            "closes_at": f"{DAY[:-2]}02T00:00:00+00:00",
++            "time_limit_minutes": 30,
++            "max_attempts": 10,
++            "pass_percent": 50,
++            "scoring": "best",
++            "show_results": "immediately",
++        }
++        s.update(self.settings)
++        body = {
++            "title": "Quiz",
++            "opens_at": s["opens_at"],
++            "closes_at": s["closes_at"],
++            "time_limit_minutes": s["time_limit_minutes"],
++            "max_attempts": s["max_attempts"],
++            "pass_percent": s["pass_percent"],
++            "scoring": s["scoring"],
++            "show_results": s["show_results"],
++            "questions": [_question_payload(q) for q in questions],
++        }
++        created = self.request("POST", "/api/v1/quizzes", OWNER, body)
++        assert created.status_code == 201, created.text
++        self.quiz = created.json()
++        self.quiz_id = self.quiz["id"]
++        self.question_ids = [q["id"] for q in self.quiz["questions"]]
++        for index, spec in enumerate(questions):
++            if spec.get("void"):
++                self.regrade(index, {"void": True}, OWNER)
++        plan, self.plan = self.plan, []
++        for entry in plan:
++            attempt = self.start(entry["email"])
++            for index, value in entry["answers"].items():
++                self.save_answer(index, value, entry["email"])
++            if entry.get("submit", True):
++                self.submit(entry["email"])
++            del attempt
++
++    def regrade(
++        self, index: int, changes: dict[str, Any], email: str
++    ) -> httpx.Response:
++        return self.request(
++            "PATCH",
++            f"/api/v1/quizzes/{self.quiz_id}/questions/{self.question_ids[index]}",
++            email,
++            changes,
++        )
++
++    # -- attempts ---------------------------------------------------------------
++
++    def start(self, email: str, when: datetime | None = None) -> httpx.Response:
++        self.build()
++        response = self.request(
++            "POST", f"/api/v1/quizzes/{self.quiz_id}/attempts", email, None, when
++        )
++        if response.status_code == 201:
++            self.attempt_id = response.json()["id"]
++            self.attempt = response.json()
++        return response
++
++    def save_answer(
++        self, index: int, value: Any, email: str, when: datetime | None = None
++    ) -> httpx.Response:
++        response = self.request(
++            "PUT",
++            f"/api/v1/attempts/{self.attempt_id}/answers/{self.question_ids[index]}",
++            email,
++            {"answer": value},
++            when,
++        )
++        if response.status_code == 200:
++            self.attempt = response.json()
++        return response
++
++    def submit(self, email: str, when: datetime | None = None) -> httpx.Response:
++        response = self.request(
++            "POST", f"/api/v1/attempts/{self.attempt_id}/submit", email, None, when
++        )
++        if response.status_code == 200:
++            self.attempt = response.json()
++        return response
++
++    def view(self, email: str, when: datetime | None = None) -> httpx.Response:
++        response = self.request(
++            "GET", f"/api/v1/attempts/{self.attempt_id}", email, None, when
++        )
++        if response.status_code == 200:
++            self.attempt = response.json()
++        return response
++
++    def play_attempt(
++        self, email: str, answers: dict[int, Any], when: datetime | None = None
++    ) -> None:
++        self.start(email, when)
++        for index, value in answers.items():
++            self.save_answer(index, value, email, when)
++        self.submit(email, when)
++
++    def attempt_is_finished(self) -> bool:
++        return self.attempt is not None and self.attempt["status"] != "in_progress"
++
++    def answer_scores(self) -> list[str | None]:
++        assert self.attempt is not None
++        return [answer["score"] for answer in self.attempt["answers"]]
++
++
++@pytest.fixture
++def ctx(sync_client: TestClient) -> Context:
++    return Context(client=sync_client)
++
++
++@given("the visitor is not signed in")
++def visitor_not_signed_in() -> None:
++    return None
++
++
++# ---------------------------------------------------------------------------
++# Access and time
++# ---------------------------------------------------------------------------
++
++
++@given(parsers.parse('"{email}" is signed in'))
++def signed_in(ctx: Context, email: str) -> None:
++    ctx.headers(email)
++
++
++@when("the visitor tries to create a quiz, view a quiz, or start an attempt")
++def visitor_tries(ctx: Context) -> None:
++    ctx.responses = [
++        ctx.client.post(
++            "/api/v1/quizzes", json={}, params={"now": ctx.now.isoformat()}
++        ),
++        ctx.client.get(
++            f"/api/v1/quizzes/{ctx.quiz_id or '00000000-0000-0000-0000-000000000000'}",
++            params={"now": ctx.now.isoformat()},
++        ),
++        ctx.client.post(
++            f"/api/v1/quizzes/{ctx.quiz_id or '00000000-0000-0000-0000-000000000000'}/attempts",
++            params={"now": ctx.now.isoformat()},
++        ),
++    ]
++
++
++@then("each request is refused")
++def each_refused(ctx: Context) -> None:
++    assert [r.status_code for r in ctx.responses] == [401, 401, 401]
++
++
++@then("the visitor is told authentication is required")
++def told_auth_required(ctx: Context) -> None:
++    # 401 is the requirement; the detail text comes from FastAPI's HTTPBearer.
++    assert all(
++        r.json()["detail"] in ("Not authenticated", "Authentication required")
++        for r in ctx.responses
++    )
++
++
++@given(parsers.parse('"{owner}" has created a quiz that opens at {when}'))
++def created_quiz_opening(ctx: Context, owner: str, when: str) -> None:
++    opens = parse_when(when)
++    ctx.headers(owner)
++    ctx.settings_with(
++        opens_at=opens.isoformat(), closes_at=(opens + timedelta(hours=2)).isoformat()
++    )
++    ctx.build()
++
++
++@given("the real clock is past 10:00 UTC on 2027-03-01")
++def real_clock_past(ctx: Context) -> None:
++    # The server clock is never used for quiz rules, so this is a statement only.
++    return None
++
++
++@when(parsers.parse('"{email}" starts an attempt at a stated time of {when}'))
++def starts_at_stated_time(ctx: Context, email: str, when: str) -> None:
++    ctx.start(email, parse_when(when))
++
++
++@then("the attempt is refused because the quiz is not open yet")
++def refused_not_open(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 409
++
++
++def create_with_opens_at(ctx: Context, opens_at: str) -> None:
++    body = {
++        "title": "Quiz",
++        "opens_at": opens_at,
++        "closes_at": f"{DAY}T12:00:00+00:00",
++        "time_limit_minutes": 30,
++        "questions": [_question_payload({"type": "single", "points": 5, "correct": 1})],
++    }
++    ctx.request("POST", "/api/v1/quizzes", OWNER, body)
++
++
++@then("the quiz is refused")
++def quiz_refused(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 422
++
++
++@then("the owner is told the time must include a UTC offset")
++def told_offset(ctx: Context) -> None:
++    assert ctx.response is not None
++    assert "timezone" in str(ctx.response.json()["detail"]).lower()
++
++
++@when("the owner views the quiz")
++def owner_views_quiz(ctx: Context) -> None:
++    ctx.request("GET", f"/api/v1/quizzes/{ctx.quiz_id}", OWNER)
++
++
++@then(parsers.parse("the opening time is reported as {when} on {day}"))
++def opening_reported(ctx: Context, when: str, day: str) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 200
++    expected = parse_when(f"{when} on {day}")
++    reported = datetime.fromisoformat(
++        ctx.response.json()["opens_at"].replace("Z", "+00:00")
++    )
++    assert reported == expected
++    assert ctx.response.json()["opens_at"].endswith(("Z", "+00:00"))
++
++
++@when(parsers.parse('the owner creates a quiz titled "{title}" with three questions'))
++def create_three(ctx: Context, title: str) -> None:
++    ctx.questions = [
++        {"type": "single", "points": 2, "correct": 0, "text": "First"},
++        {"type": "text", "points": 3, "correct": ["x"], "text": "Second"},
++        {"type": "number", "points": 4, "correct": "1.5", "text": "Third"},
++    ]
++    body = {
++        "title": title,
++        "opens_at": f"{DAY}T00:00:00+00:00",
++        "closes_at": f"{DAY[:-2]}02T00:00:00+00:00",
++        "time_limit_minutes": 30,
++        "questions": [_question_payload(q) for q in ctx.questions],
++    }
++    ctx.request("POST", "/api/v1/quizzes", OWNER, body)
++
++
++@then("the quiz is created with an identifier and the owner's identifier")
++def created_with_ids(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 201
++    assert ctx.response.json()["id"]
++    assert ctx.response.json()["owner_id"] == ctx.user_ids[OWNER]
++
++
++@then("every question has an identifier and is not void")
++def questions_have_ids(ctx: Context) -> None:
++    assert ctx.response is not None
++    for question in ctx.response.json()["questions"]:
++        assert question["id"] and question["void"] is False
++
++
++@then("the questions keep the order in which they were given")
++def questions_in_order(ctx: Context) -> None:
++    assert ctx.response is not None
++    assert [q["text"] for q in ctx.response.json()["questions"]] == [
++        "First",
++        "Second",
++        "Third",
++    ]
++
++
++INVALID_QUIZ = {
++    "a blank title": lambda b: b.update(title="   "),
++    "a title longer than 200 characters": lambda b: b.update(title="x" * 201),
++    "a closing time that is not later than opening time": lambda b: b.update(
++        closes_at=b["opens_at"]
++    ),
++    "a time limit of 0 minutes": lambda b: b.update(time_limit_minutes=0),
++    "a time limit of 601 minutes": lambda b: b.update(time_limit_minutes=601),
++    "11 attempts allowed": lambda b: b.update(max_attempts=11),
++    "a pass mark of 101 percent": lambda b: b.update(pass_percent=101),
++    "no questions": lambda b: b.update(questions=[]),
++    "a single-choice question with only one option": lambda b: b["questions"][0].update(
++        options=["A"]
++    ),
++    "a single-choice question whose correct option is out of range": lambda b: b[
++        "questions"
++    ][0].update(correct=5),
++    "a multiple-choice question with a penalty": lambda b: b["questions"][0].update(
++        type="multiple", correct=[0], penalty=1
++    ),
++    "a multiple-choice question with no correct option": lambda b: b["questions"][
++        0
++    ].update(type="multiple", correct=[]),
++    "a number question whose answer has 10 digits before the point": lambda b: b[
++        "questions"
++    ][0].update(type="number", options=None, correct="1234567890", tolerance="0"),
++    "a number question with a negative tolerance": lambda b: b["questions"][0].update(
++        type="number", options=None, correct="1", tolerance="-1"
++    ),
++    "a text question with a blank accepted answer": lambda b: b["questions"][0].update(
++        type="text", options=None, correct=["  "]
++    ),
++    "a question whose penalty is more than its points": lambda b: b["questions"][
++        0
++    ].update(points=5, penalty=6),
++    "a question with a text longer than 1000 characters": lambda b: b["questions"][
++        0
++    ].update(text="x" * 1001),
++    "a question of an unknown type": lambda b: b["questions"][0].update(type="essay"),
++}
++
++
++@when(parsers.parse("the owner creates a quiz with {problem}"))
++def create_invalid(ctx: Context, problem: str) -> None:
++    body = {
++        "title": "Quiz",
++        "opens_at": f"{DAY}T00:00:00+00:00",
++        "closes_at": f"{DAY[:-2]}02T00:00:00+00:00",
++        "time_limit_minutes": 30,
++        "questions": [_question_payload({"type": "single", "points": 5, "correct": 1})],
++    }
++    if problem.startswith('an opening time of "'):
++        create_with_opens_at(ctx, problem.split('"')[1])
++        return
++    INVALID_QUIZ[problem](body)
++    ctx.request("POST", "/api/v1/quizzes", OWNER, body)
++
++
++@then("the owner is told which setting is invalid")
++def told_invalid_setting(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 422
++    assert ctx.response.json()["detail"]
++
++
++@given(
++    parsers.parse(
++        '"{owner}" has created a quiz with a single-choice question whose correct option is {n:d}'
++    )
++)
++def quiz_with_correct_option(ctx: Context, owner: str, n: int) -> None:
++    ctx.headers(owner)
++    ctx.questions = [
++        {"type": "single", "points": 5, "correct": n, "options": ["A", "B", "C"]}
++    ]
++    ctx.build()
++
++
++@when(parsers.parse('"{email}" views the quiz'))
++def student_views_quiz(ctx: Context, email: str) -> None:
++    ctx.request("GET", f"/api/v1/quizzes/{ctx.quiz_id}", email)
++
++
++@then("the question and its options are shown")
++def question_shown(ctx: Context) -> None:
++    question = ctx.response.json()["questions"][0]
++    assert question["options"] == ["A", "B", "C"]
++
++
++@then("the correct answer is not shown")
++def correct_hidden(ctx: Context) -> None:
++    question = ctx.response.json()["questions"][0]
++    assert "correct" not in question and "tolerance" not in question
++
++
++@when("the owner views the quiz")
++def owner_views(ctx: Context) -> None:
++    ctx.request("GET", f"/api/v1/quizzes/{ctx.quiz_id}", OWNER)
++
++
++@then("the correct answer is shown")
++def correct_shown(ctx: Context) -> None:
++    assert ctx.response.json()["questions"][0]["correct"] is not None
++
++
++# ---------------------------------------------------------------------------
++# Grading
++# ---------------------------------------------------------------------------
++
++
++@given(
++    parsers.parse(
++        "a single-choice question worth {points:d} points with a penalty of {penalty:d}, correct option {correct:d}"
++    )
++)
++def single_question(ctx: Context, points: int, penalty: int, correct: int) -> None:
++    ctx.questions.append(
++        {
++            "type": "single",
++            "points": points,
++            "penalty": penalty,
++            "correct": correct,
++            "options": ["A", "B", "C"],
++        }
++    )
++
++
++@given(
++    parsers.parse(
++        "a single-choice question worth {points:d} points with a penalty of {penalty:d}"
++    )
++)
++def unanswered_question(ctx: Context, points: int, penalty: int) -> None:
++    single_question(ctx, points, penalty, 1)
++
++
++@when(parsers.parse("the student answers option {n:d}"))
++def answer_option(ctx: Context, n: int) -> None:
++    ctx.answers[len(ctx.questions) - 1] = n
++
++
++@when("the student does not answer it")
++def no_answer(ctx: Context) -> None:
++    ctx.answers.pop(len(ctx.questions) - 1, None)
++
++
++@given(
++    parsers.parse(
++        'a number question worth {points:d} points with correct value "{correct}" and tolerance "{tolerance}"'
++    )
++)
++def number_question(ctx: Context, points: int, correct: str, tolerance: str) -> None:
++    ctx.questions.append(
++        {"type": "number", "points": points, "correct": correct, "tolerance": tolerance}
++    )
++
++
++@given(
++    parsers.parse(
++        'a text question worth {points:d} points accepting "{first}" and "{second}"'
++    )
++)
++def text_question(ctx: Context, points: int, first: str, second: str) -> None:
++    ctx.questions.append({"type": "text", "points": points, "correct": [first, second]})
++
++
++@when(parsers.parse('the student answers "{value}"'))
++def answer_text(ctx: Context, value: str) -> None:
++    ctx.answers[len(ctx.questions) - 1] = value
++
++
++@given(
++    parsers.parse(
++        "a multiple-choice question worth {points:d} points with correct options {correct}"
++    )
++)
++def multiple_question(ctx: Context, points: int, correct: str) -> None:
++    indexes = [int(i) for i in re.findall(r"\d+", correct)]
++    ctx.questions.append(
++        {
++            "type": "multiple",
++            "points": points,
++            "correct": indexes,
++            "options": ["A", "B", "C", "D", "E"],
++        }
++    )
++
++
++@when(parsers.parse("the student chooses {chosen}"))
++def chooses(ctx: Context, chosen: str) -> None:
++    indexes = [] if chosen == "none" else [int(i) for i in re.findall(r"\d+", chosen)]
++    ctx.answers[len(ctx.questions) - 1] = indexes
++
++
++@then(parsers.parse('the question scores "{score}"'))
++def question_scores(ctx: Context, score: str) -> None:
++    if ctx.pinned:
++        # Hand-set and regrading scenarios check the attempt that is already finished.
++        view = _owner_view(ctx)
++        assert view.json()["answers"][0]["score"] == score
++        return
++    ctx.play_attempt(STUDENT, dict(ctx.answers))
++    assert ctx.answer_scores()[len(ctx.questions) - 1] == score
++
++
++@given(
++    parsers.parse(
++        "a quiz with a question worth {points:d} points with a penalty of {penalty:d}, answered wrongly"
++    )
++)
++def wrong_question(ctx: Context, points: int, penalty: int) -> None:
++    ctx.questions.append(
++        {"type": "single", "points": points, "penalty": penalty, "correct": 1}
++    )
++    ctx.answers[len(ctx.questions) - 1] = 0
++
++
++@given(parsers.parse("a question worth {points:d} points answered correctly"))
++def right_question(ctx: Context, points: int) -> None:
++    ctx.questions.append({"type": "single", "points": points, "correct": 1})
++    ctx.answers[len(ctx.questions) - 1] = 1
++
++
++@given(
++    parsers.parse("a quiz with a question worth {points:d} points answered correctly")
++)
++def quiz_right_question(ctx: Context, points: int) -> None:
++    right_question(ctx, points)
++
++
++@given(
++    parsers.parse("a second question worth {points:d} points that the owner has voided")
++)
++def voided_question(ctx: Context, points: int) -> None:
++    ctx.questions.append(
++        {"type": "single", "points": points, "correct": 1, "void": True}
++    )
++
++
++@when("the attempt is finished")
++def attempt_finished(ctx: Context) -> None:
++    ctx.play_attempt(STUDENT, dict(ctx.answers))
++
++
++@then(parsers.parse('the score is "{score}"'))
++def score_is(ctx: Context, score: str) -> None:
++    assert ctx.attempt is not None and ctx.attempt["score"] == score
++
++
++@then(parsers.parse('the maximum score is "{score}"'))
++def max_score_is(ctx: Context, score: str) -> None:
++    assert ctx.attempt is not None and ctx.attempt["max_score"] == score
++
++
++@then("the voided question's answer shows no score")
++def voided_no_score(ctx: Context) -> None:
++    assert ctx.attempt is not None and ctx.attempt["answers"][1]["score"] is None
++
++
++@given(
++    parsers.parse(
++        "a quiz with a pass mark of {pass_mark:d} percent, with a maximum score of {max_points:d} points"
++    )
++)
++def pass_mark_quiz(ctx: Context, pass_mark: int, max_points: int) -> None:
++    # Two multiple-choice questions (73 and 227 points). Their rounded scores are
++    # 8.11 and 141.88, which sum to 149.99 out of 300: just under a 50% pass mark.
++    assert (pass_mark, max_points) == (50, 300)
++    ctx.settings_with(pass_percent=50)
++    ctx.questions = [
++        {
++            "type": "multiple",
++            "points": 73,
++            "correct": list(range(9)),
++            "options": list("ABCDEFGHIJ"),
++        },
++        {
++            "type": "multiple",
++            "points": 227,
++            "correct": list(range(8)),
++            "options": list("ABCDEFGHIJ"),
++        },
++    ]
++    ctx.answers = {0: [0], 1: [0, 1, 2, 3, 4]}
++
++
++@when(parsers.parse("the student finishes with a score of {points} points"))
++def finishes_with_points(ctx: Context, points: str) -> None:
++    ctx.play_attempt(STUDENT, dict(ctx.answers))
++    assert ctx.attempt is not None and ctx.attempt["score"] == points
++
++
++@then(parsers.parse('the percentage is "{percent}"'))
++def percentage_is(ctx: Context, percent: str) -> None:
++    assert ctx.attempt is not None and ctx.attempt["percent"] == percent
++
++
++@then("the attempt is not passed")
++def not_passed(ctx: Context) -> None:
++    assert ctx.attempt is not None and ctx.attempt["passed"] is False
++
++
++@given("a quiz whose only questions are void")
++def only_void(ctx: Context) -> None:
++    ctx.questions = [{"type": "single", "points": 5, "correct": 1, "void": True}]
++
++
++@when("the student finishes an attempt")
++def student_finishes(ctx: Context) -> None:
++    ctx.play_attempt(STUDENT, {})
++
++
++# ---------------------------------------------------------------------------
++# Starting, answering and finishing attempts
++# ---------------------------------------------------------------------------
++
++
++def _owner_view(ctx: Context, when: datetime | None = None) -> httpx.Response:
++    """Owner's view of the attempt. Leaves ctx.response as it was (checks read it later)."""
++    saved = ctx.response
++    view = ctx.request("GET", f"/api/v1/attempts/{ctx.attempt_id}", OWNER, None, when)
++    ctx.response = saved
++    return view
++
++
++def _set_window(
++    ctx: Context, opens: str, closes: str, minutes: int | None = None
++) -> None:
++    ctx.settings_with(
++        opens_at=parse_when(opens).isoformat(), closes_at=parse_when(closes).isoformat()
++    )
++    if minutes is not None:
++        ctx.settings_with(time_limit_minutes=minutes)
++
++
++@given(
++    parsers.parse(
++        "a quiz open from {opens} to {closes} UTC with a time limit of {minutes:d} minutes"
++    )
++)
++def open_window_with_limit(ctx: Context, opens: str, closes: str, minutes: int) -> None:
++    _set_window(ctx, f"{opens} UTC", f"{closes} UTC", minutes)
++
++
++@given(parsers.parse("a quiz open from {opens} to {closes} UTC"))
++def open_window(ctx: Context, opens: str, closes: str) -> None:
++    _set_window(ctx, f"{opens} UTC", f"{closes} UTC")
++
++
++@given(parsers.parse("an open quiz allowing {n:d} attempts"))
++@given(parsers.parse("an open quiz allowing {n:d} attempt"))
++def allowing_attempts(ctx: Context, n: int) -> None:
++    ctx.settings_with(max_attempts=n)
++    ctx.build()
++
++
++@when(parsers.parse('"{email}" starts an attempt at {when}'))
++def starts_attempt(ctx: Context, email: str, when: str) -> None:
++    ctx.now = parse_when(when)
++    ctx.start(email, ctx.now)
++
++
++@when(parsers.parse('"{email}" tries to start an attempt at {when}'))
++def tries_to_start(ctx: Context, email: str, when: str) -> None:
++    ctx.now = parse_when(when)
++    ctx.start(email, ctx.now)
++
++
++@then("the attempt is in progress")
++def attempt_in_progress(ctx: Context) -> None:
++    assert ctx.attempt is not None and ctx.attempt["status"] == "in_progress"
++
++
++@then(parsers.parse("the attempt ends at {when}"))
++def attempt_ends_at(ctx: Context, when: str) -> None:
++    assert ctx.attempt is not None
++    assert datetime.fromisoformat(ctx.attempt["deadline"]) == parse_when(when)
++
++
++@then(parsers.parse("the attempt is numbered {n:d}"))
++def attempt_numbered(ctx: Context, n: int) -> None:
++    assert ctx.attempt is not None and ctx.attempt["number"] == n
++
++
++@then("the attempt is refused because the quiz is not open")
++def refused_not_open_plain(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 409
++
++
++@then("the attempt is refused because the quiz is closed")
++def refused_closed(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 409
++
++
++@when("the owner tries to start an attempt")
++def owner_starts(ctx: Context) -> None:
++    ctx.request("POST", f"/api/v1/quizzes/{ctx.quiz_id}/attempts", OWNER)
++
++
++@then("the attempt is refused")
++def attempt_refused(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code >= 400
++
++
++@then("the owner is told they cannot take their own quiz")
++def owner_told(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 403
++
++
++@given(parsers.parse('"{owner}" has created an open quiz'))
++def open_quiz(ctx: Context, owner: str) -> None:
++    ctx.headers(owner)
++    ctx.build()
++
++
++@given(parsers.parse('"{email}" has an attempt in progress on an open quiz'))
++def attempt_on_open_quiz(ctx: Context, email: str) -> None:
++    ctx.start(email, ctx.now)
++
++
++@when("the student tries to start another attempt on the same quiz")
++def student_starts_another(ctx: Context) -> None:
++    ctx.request("POST", f"/api/v1/quizzes/{ctx.quiz_id}/attempts", STUDENT)
++
++
++@then("the attempt is refused because one is already in progress")
++def refused_in_progress(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 409
++
++
++@given(parsers.parse('"{email}" has no attempts on an open quiz'))
++def no_attempts(ctx: Context, email: str) -> None:
++    ctx.headers(email)
++    ctx.build()
++
++
++def _concurrent_starts(ctx: Context, count: int) -> list[int]:
++    """Send `count` start requests at the same time, each with its own database session."""
++
++    async def run() -> list[int]:
++        engine = create_async_engine(BDD_TEST_DATABASE_URL, poolclass=NullPool)
++        factory = async_sessionmaker(
++            engine, class_=AsyncSession, expire_on_commit=False
++        )
++
++        async def override_get_db():  # type: ignore[no-untyped-def]
++            async with factory() as session:
++                yield session
++
++        previous = app.dependency_overrides.get(get_db)
++        app.dependency_overrides[get_db] = override_get_db
++        try:
++            transport = httpx.ASGITransport(app=app)
++            async with httpx.AsyncClient(
++                transport=transport, base_url="http://test"
++            ) as client:
++                responses = await asyncio.gather(
++                    *[
++                        client.post(
++                            f"/api/v1/quizzes/{ctx.quiz_id}/attempts",
++                            params={"now": ctx.now.isoformat()},
++                            headers=ctx.headers(STUDENT),
++                        )
++                        for _ in range(count)
++                    ]
++                )
++            return [r.status_code for r in responses]
++        finally:
++            if previous is None:
++                app.dependency_overrides.pop(get_db, None)
++            else:
++                app.dependency_overrides[get_db] = previous
++            await engine.dispose()
++
++    return asyncio.run(run())
++
++
++@when("the student sends five requests to start an attempt at the same moment")
++def five_at_once(ctx: Context) -> None:
++    ctx.statuses = _concurrent_starts(ctx, 5)
++
++
++@then("exactly one attempt is created")
++def one_created(ctx: Context) -> None:
++    assert ctx.statuses.count(201) == 1, ctx.statuses
++
++
++@then("the other four requests are refused because one is already in progress")
++def four_refused(ctx: Context) -> None:
++    assert sorted(ctx.statuses) == [201, 409, 409, 409, 409], ctx.statuses
++
++
++@given(parsers.parse('"{email}" has submitted one attempt and let the other time out'))
++def submitted_and_timed_out(ctx: Context, email: str) -> None:
++    ctx.start(email, parse_when("10:00 UTC"))
++    ctx.submit(email, parse_when("10:01 UTC"))
++    ctx.start(email, parse_when("10:02 UTC"))
++    ctx.now = parse_when("10:40 UTC")
++
++
++@when("the student tries to start a third attempt")
++def third_attempt(ctx: Context) -> None:
++    ctx.start(STUDENT, ctx.now)
++
++
++@then("the attempt is refused because no attempts are left")
++def no_attempts_left(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 409
++
++
++@given(
++    parsers.parse('"{email}" has an attempt in progress with a single-choice question')
++)
++def attempt_single(ctx: Context, email: str) -> None:
++    ctx.questions = [
++        {"type": "single", "points": 5, "correct": 1, "options": ["A", "B", "C"]}
++    ]
++    ctx.start(email, ctx.now)
++
++
++@given(
++    parsers.parse(
++        '"{email}" has an attempt in progress with a single-choice question of two options'
++    )
++)
++def attempt_two_options(ctx: Context, email: str) -> None:
++    ctx.questions = [
++        {"type": "single", "points": 5, "correct": 1, "options": ["A", "B"]}
++    ]
++    ctx.start(email, ctx.now)
++
++
++@when(parsers.parse("the student saves option {n:d} as the answer"))
++def save_option(ctx: Context, n: int) -> None:
++    ctx.save_answer(0, n, STUDENT)
++
++
++@when(parsers.parse("the student replaces it with option {n:d}"))
++def replace_option(ctx: Context, n: int) -> None:
++    ctx.save_answer(0, n, STUDENT)
++
++
++@then(parsers.parse("the answer is option {n:d}"))
++def answer_is_option(ctx: Context, n: int) -> None:
++    assert ctx.attempt is not None and ctx.attempt["answers"][0]["answer"] == n
++
++
++@when("the student withdraws the answer")
++def withdraw(ctx: Context) -> None:
++    ctx.save_answer(0, None, STUDENT)
++
++
++@then("the question has no answer")
++def no_answer_now(ctx: Context) -> None:
++    assert ctx.attempt is not None and ctx.attempt["answers"][0]["answer"] is None
++
++
++@when(parsers.parse("the student saves option {n:d} as the answer"))
++def save_option_bad(ctx: Context, n: int) -> None:
++    ctx.save_answer(0, n, STUDENT)
++
++
++@then("the answer is refused")
++def answer_refused_422(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 422
++
++
++@then("the student is told the answer does not fit the question")
++def told_no_fit(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.json()["detail"]
++
++
++@given(parsers.parse('"{email}" has an attempt in progress'))
++def attempt_in_progress_default(ctx: Context, email: str) -> None:
++    ctx.start(email, ctx.now)
++
++
++@when("the student saves an answer to a question from another quiz")
++def answer_other_quiz(ctx: Context) -> None:
++    created = ctx.request(
++        "POST",
++        "/api/v1/quizzes",
++        OWNER,
++        {
++            "title": "Other",
++            "opens_at": f"{DAY}T00:00:00+00:00",
++            "closes_at": f"{DAY[:-2]}02T00:00:00+00:00",
++            "time_limit_minutes": 30,
++            "questions": [
++                _question_payload({"type": "single", "points": 1, "correct": 0})
++            ],
++        },
++    )
++    other_question = created.json()["questions"][0]["id"]
++    ctx.request(
++        "PUT",
++        f"/api/v1/attempts/{ctx.attempt_id}/answers/{other_question}",
++        STUDENT,
++        {"answer": 0},
++    )
++
++
++@then("the answer is refused because the question is not in this quiz")
++def refused_not_in_quiz(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 404
++
++
++@given(
++    parsers.parse(
++        '"{email}" has an attempt in progress with one correct answer worth {points:d} points'
++    )
++)
++def attempt_correct(ctx: Context, email: str, points: int) -> None:
++    ctx.questions = [
++        {"type": "single", "points": points, "correct": 1, "options": ["A", "B", "C"]}
++    ]
++    ctx.start(email, ctx.now)
++    ctx.save_answer(0, 1, email)
++
++
++@when("the student submits the attempt")
++def submit_it(ctx: Context) -> None:
++    ctx.submit(STUDENT)
++
++
++@then("the attempt is submitted")
++def is_submitted(ctx: Context) -> None:
++    assert ctx.attempt is not None and ctx.attempt["status"] == "submitted"
++
++
++@then("no further answers or submissions are accepted")
++def no_further(ctx: Context) -> None:
++    assert ctx.save_answer(0, 0, STUDENT).status_code == 409
++    assert ctx.submit(STUDENT).status_code == 409
++
++
++@when(parsers.parse('"{other}" tries to answer or submit that attempt'))
++def other_tries(ctx: Context, other: str) -> None:
++    ctx.statuses = [
++        ctx.save_answer(0, 0, other).status_code,
++        ctx.submit(other).status_code,
++    ]
++
++
++@then("the request is refused because the attempt belongs to someone else")
++def belongs_to_someone_else(ctx: Context) -> None:
++    if ctx.statuses:
++        assert ctx.statuses == [403, 403], ctx.statuses
++    else:
++        assert ctx.response is not None and ctx.response.status_code == 403
++
++
++@given(parsers.parse('"{email}" has an attempt that ends at {when}'))
++def attempt_ends_at_given(ctx: Context, email: str, when: str) -> None:
++    text = when
++    with_answer = text.endswith(" with an answer saved")
++    if with_answer:
++        text = text[: -len(" with an answer saved")]
++    ends = parse_when(text)
++    ctx.start(email, ends - timedelta(minutes=30))
++    if with_answer:
++        ctx.save_answer(0, 1, email, ends - timedelta(minutes=30))
++
++
++@when(parsers.parse("the time is {when}"))
++def time_is(ctx: Context, when: str) -> None:
++    ctx.now = parse_when(when)
++
++
++@then("the attempt is timed out")
++def attempt_timed_out(ctx: Context) -> None:
++    view = ctx.view(STUDENT)
++    assert view.status_code == 200
++    assert view.json()["status"] == "timed_out"
++
++
++@then(parsers.parse("its finishing time is {when}"))
++def finishing_time(ctx: Context, when: str) -> None:
++    assert ctx.attempt is not None
++    assert datetime.fromisoformat(ctx.attempt["finished_at"]) == parse_when(when)
++
++
++@then("the saved answer is kept and graded")
++def saved_kept(ctx: Context) -> None:
++    assert ctx.attempt is not None
++    answer = ctx.attempt["answers"][0]
++    assert answer["answer"] == 1 and answer["score"] is not None
++
++
++@when(parsers.parse("the student tries to save an answer at {when}"))
++def save_at(ctx: Context, when: str) -> None:
++    ctx.now = parse_when(when)
++    ctx.save_answer(0, 1, STUDENT, ctx.now)
++
++
++@then("the answer is refused because the attempt is no longer in progress")
++def refused_no_longer(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 409
++
++
++@then("the attempt is shown as timed out")
++def shown_timed_out(ctx: Context) -> None:
++    view = ctx.view(STUDENT)
++    assert view.json()["status"] == "timed_out"
++
++
++@when(parsers.parse("the owner views the attempt at {when}"))
++def owner_views_at(ctx: Context, when: str) -> None:
++    ctx.now = parse_when(when)
++    view = _owner_view(ctx, ctx.now)
++    if view.status_code == 200:
++        ctx.attempt = view.json()
++
++
++# ---------------------------------------------------------------------------
++# Who may see attempts and scores
++# ---------------------------------------------------------------------------
++
++
++@given(
++    parsers.parse('"{student}" has a submitted attempt on a quiz owned by "{owner}"')
++)
++def submitted_on_owned(ctx: Context, student: str, owner: str) -> None:
++    ctx.headers(owner)
++    ctx.build()
++    ctx.start(student, ctx.now)
++    ctx.submit(student, ctx.now)
++
++
++@when(parsers.parse('"{email}" views the attempt'))
++def views_attempt(ctx: Context, email: str) -> None:
++    ctx.view(email)
++
++
++@then("the attempt is shown")
++def attempt_shown(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 200
++
++
++@then("the request is refused")
++def request_refused(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code >= 400
++
++
++@given(parsers.parse('"{a}" and "{b}" have attempts on a quiz owned by "{owner}"'))
++def two_students_attempts(ctx: Context, a: str, b: str, owner: str) -> None:
++    ctx.headers(owner)
++    ctx.build()
++    ctx.start(a, ctx.now)
++    ctx.submit(a, ctx.now)
++    ctx.start(b, ctx.now)
++
++
++@given(parsers.parse('"{email}" has two attempts'))
++def second_attempt(ctx: Context, email: str) -> None:
++    ctx.start(email, ctx.now)
++
++
++@when("the owner lists the attempts")
++def owner_lists(ctx: Context) -> None:
++    ctx.request("GET", f"/api/v1/quizzes/{ctx.quiz_id}/attempts", OWNER)
++
++
++@then("all attempts are listed ordered by email and then by attempt number")
++def all_listed(ctx: Context) -> None:
++    items = ctx.response.json()
++    a_id = ctx.user_ids["a@example.com"]
++    b_id = ctx.user_ids["b@example.com"]
++    assert [(i["user_id"], i["number"]) for i in items] == [
++        (a_id, 1),
++        (a_id, 2),
++        (b_id, 1),
++    ]
++
++
++@when(parsers.parse('"{email}" lists the attempts'))
++def student_lists(ctx: Context, email: str) -> None:
++    ctx.request("GET", f"/api/v1/quizzes/{ctx.quiz_id}/attempts", email)
++
++
++@then("only their own two attempts are listed in attempt order")
++def own_two(ctx: Context) -> None:
++    items = ctx.response.json()
++    assert [i["number"] for i in items] == [1, 2]
++    assert {i["user_id"] for i in items} == {ctx.user_ids["a@example.com"]}
++
++
++@when("the student views the attempt")
++def student_views(ctx: Context) -> None:
++    ctx.view(STUDENT)
++
++
++@then("the score, percentage and pass result are not shown")
++def scores_hidden(ctx: Context) -> None:
++    attempt = ctx.attempt
++    assert attempt is not None
++    assert (
++        attempt["score"] is None
++        and attempt["percent"] is None
++        and attempt["passed"] is None
++    )
++
++
++@then("the maximum score is shown")
++def max_shown(ctx: Context) -> None:
++    assert ctx.attempt is not None and ctx.attempt["max_score"] is not None
++
++
++@given("a quiz that shows results immediately")
++def shows_immediately(ctx: Context) -> None:
++    ctx.settings_with(show_results="immediately")
++
++
++@given(parsers.parse('"{email}" has submitted an attempt'))
++def submitted_now(ctx: Context, email: str) -> None:
++    ctx.start(email, ctx.now)
++    ctx.submit(email, ctx.now)
++
++
++@then("the score is shown")
++def score_shown(ctx: Context) -> None:
++    assert ctx.attempt is not None and ctx.attempt["score"] is not None
++
++
++@given(parsers.parse("a quiz that shows results after close, closing at {when}"))
++def after_close(ctx: Context, when: str) -> None:
++    ctx.settings_with(
++        show_results="after_close", closes_at=parse_when(when).isoformat()
++    )
++
++
++@given(parsers.parse('"{email}" has submitted an attempt at {when}'))
++def submitted_at(ctx: Context, email: str, when: str) -> None:
++    ctx.start(email, parse_when(when))
++    ctx.submit(email, parse_when(when))
++
++
++@when(parsers.parse("the student views the attempt at {when}"))
++def student_views_at(ctx: Context, when: str) -> None:
++    ctx.now = parse_when(when)
++    ctx.view(STUDENT, ctx.now)
++
++
++@then("the score is not shown")
++def score_not_shown(ctx: Context) -> None:
++    assert ctx.attempt is not None and ctx.attempt["score"] is None
++
++
++# ---------------------------------------------------------------------------
++# Extra time and extra attempts
++# ---------------------------------------------------------------------------
++
++
++@given(
++    parsers.parse("a quiz with a time limit of {minutes:d} minutes, closing at {when}")
++)
++def limit_and_close(ctx: Context, minutes: int, when: str) -> None:
++    ctx.settings_with(
++        time_limit_minutes=minutes, closes_at=parse_when(when).isoformat()
++    )
++
++
++@given(parsers.parse('"{email}" has an attempt in progress that started at {when}'))
++def started_at(ctx: Context, email: str, when: str) -> None:
++    minutes = None
++    if " with " in when:
++        when, rest = when.split(" with ", 1)
++        minutes = int(rest.split()[0])
++        ctx.settings_with(time_limit_minutes=minutes)
++    ctx.start(email, parse_when(when))
++
++
++def _extend(
++    ctx: Context,
++    email: str,
++    minutes: int | None,
++    attempts: int | None,
++    when: datetime | None,
++) -> None:
++    body = {"extra_minutes": minutes or 0, "extra_attempts": attempts or 0}
++    ctx.request(
++        "PUT",
++        f"/api/v1/quizzes/{ctx.quiz_id}/extensions/{ctx.user_ids[email]}",
++        OWNER,
++        body,
++        when,
++    )
++
++
++@when(parsers.parse("the owner gives the student {n:d} extra minutes at {when}"))
++def give_minutes_at(ctx: Context, n: int, when: str) -> None:
++    ctx.now = parse_when(when)
++    ctx.headers(STUDENT)
++    _extend(ctx, STUDENT, n, None, ctx.now)
++
++
++@then(parsers.parse("the attempt in progress ends at {when}"))
++def in_progress_ends(ctx: Context, when: str) -> None:
++    view = ctx.view(STUDENT)
++    assert datetime.fromisoformat(view.json()["deadline"]) == parse_when(when)
++
++
++@when(parsers.parse("the student later starts another attempt at {when}"))
++def later_attempt(ctx: Context, when: str) -> None:
++    ctx.now = parse_when(when)
++    ctx.start(STUDENT, ctx.now)
++
++
++@then(parsers.parse("that attempt ends at {when}"))
++def that_attempt_ends(ctx: Context, when: str) -> None:
++    assert ctx.attempt is not None
++    assert datetime.fromisoformat(ctx.attempt["deadline"]) == parse_when(when)
++
++
++@when(parsers.parse("the owner gives the student {n:d} extra minutes"))
++def give_minutes(ctx: Context, n: int) -> None:
++    ctx.headers(STUDENT)
++    ctx.build()
++    _extend(ctx, STUDENT, n, None, ctx.now)
++
++
++@then(parsers.parse("the student has {n:d} extra minutes"))
++def student_has_minutes(ctx: Context, n: int) -> None:
++    # A new attempt's deadline shows the extension: limit + extra minutes.
++    started = ctx.now
++    ctx.start(STUDENT, started)
++    assert ctx.attempt is not None
++    expected = started + timedelta(minutes=30 + n)
++    assert datetime.fromisoformat(ctx.attempt["deadline"]) == expected
++
++
++@given(parsers.parse('"{email}" has been given {n:d} extra minutes'))
++def given_minutes(ctx: Context, email: str, n: int) -> None:
++    ctx.headers(email)
++    ctx.build()
++    _extend(ctx, email, n, None, ctx.now)
++
++
++@given(parsers.parse('the owner has given "{email}" {n:d} extra attempt'))
++def given_attempts(ctx: Context, email: str, n: int) -> None:
++    ctx.headers(email)
++    ctx.build()
++    _extend(ctx, email, None, n, ctx.now)
++
++
++@when(parsers.parse('"{email}" starts and submits one attempt'))
++def starts_and_submits(ctx: Context, email: str) -> None:
++    ctx.start(email, ctx.now)
++    ctx.submit(email, ctx.now)
++
++
++@when("the student starts a second attempt")
++def starts_second(ctx: Context) -> None:
++    ctx.start(STUDENT, ctx.now)
++
++
++@then("the second attempt is created")
++def second_created(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 201
++
++
++@given(parsers.parse("the owner has given the student {n:d} extra minutes"))
++def owner_gave_student(ctx: Context, n: int) -> None:
++    ctx.headers(STUDENT)
++    _extend(ctx, STUDENT, n, None, ctx.now)
++
++
++@when(parsers.parse("the owner takes the extra minutes away at {when}"))
++def takes_away(ctx: Context, when: str) -> None:
++    ctx.now = parse_when(when)
++    _extend(ctx, STUDENT, 0, 0, ctx.now)
++
++
++@given(parsers.parse('"{email}" has a submitted attempt that ended at {when}'))
++def submitted_ended_at(ctx: Context, email: str, when: str) -> None:
++    ctx.start(email, parse_when("10:00 UTC"))
++    ctx.submit(email, parse_when(when))
++
++
++@then(parsers.parse("the attempt still ends at {when}"))
++def still_ends(ctx: Context, when: str) -> None:
++    view = ctx.view(STUDENT)
++    assert datetime.fromisoformat(view.json()["finished_at"]) == parse_when(when)
++
++
++@given(parsers.parse('"{owner}" owns a quiz'))
++def owns_quiz(ctx: Context, owner: str) -> None:
++    ctx.headers(owner)
++    ctx.build()
++
++
++@when(parsers.parse('"{other}" tries to give "{target}" extra minutes'))
++def other_gives(ctx: Context, other: str, target: str) -> None:
++    ctx.headers(target)
++    ctx.request(
++        "PUT",
++        f"/api/v1/quizzes/{ctx.quiz_id}/extensions/{ctx.user_ids[target]}",
++        other,
++        {"extra_minutes": 15},
++    )
++
++
++@then("the request is refused because only the quiz owner may do this")
++def owner_only(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 403
++
++
++# ---------------------------------------------------------------------------
++# Regrading
++# ---------------------------------------------------------------------------
++
++
++@given("two finished attempts on a quiz, both answering a question wrongly")
++def two_wrong(ctx: Context) -> None:
++    ctx.questions = [
++        {"type": "single", "points": 4, "correct": 0, "options": ["A", "B", "C"]}
++    ]
++    ctx.plan = [
++        {"email": STUDENT, "answers": {0: 1}},
++        {"email": STUDENT, "answers": {0: 1}},
++    ]
++
++
++@given("one of them answered a different question, which does not change")
++def other_question_answered(ctx: Context) -> None:
++    ctx.questions.append(
++        {"type": "single", "points": 3, "correct": 1, "options": ["A", "B"]}
++    )
++    ctx.plan[0]["answers"][1] = 1
++
++
++@when("the owner regrades the question so that the wrong answer is now right")
++def regrade_now_right(ctx: Context) -> None:
++    ctx.build()
++    ctx.regrade_response = ctx.regrade(0, {"correct": 1}, OWNER)
++    ctx.response = ctx.regrade_response
++
++
++@then(parsers.parse("the response reports {n:d} attempts changed"))
++def reports_changed(ctx: Context, n: int) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 200
++    assert ctx.response.json()["changed"] == n
++
++
++@then("the response reports that no attempt changed")
++def reports_none(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.json()["changed"] == 0
++
++
++def _owner_attempts(ctx: Context) -> list[dict[str, Any]]:
++    saved = ctx.response
++    response = ctx.request("GET", f"/api/v1/quizzes/{ctx.quiz_id}/attempts", OWNER)
++    ctx.response = saved
++    assert response.status_code == 200, response.text
++    return response.json()
++
++
++@then("both finished attempts show the new score for that question")
++def both_show_new(ctx: Context) -> None:
++    attempts = _owner_attempts(ctx)
++    assert len(attempts) == 2
++    assert all(a["answers"][0]["score"] == "4.00" for a in attempts)
++
++
++@given(
++    parsers.parse(
++        '"{email}" has an attempt in progress with a right answer to a question'
++    )
++)
++def in_progress_right(ctx: Context, email: str) -> None:
++    ctx.questions = [
++        {"type": "single", "points": 4, "correct": 1, "options": ["A", "B", "C"]}
++    ]
++    ctx.start(email, ctx.now)
++    ctx.save_answer(0, 1, email)
++
++
++@when("the owner changes the question so that the answer is now wrong")
++def make_wrong(ctx: Context) -> None:
++    ctx.response = ctx.regrade(0, {"correct": 0}, OWNER)
++
++
++@when("the student submits the attempt")
++def submit_in_progress(ctx: Context) -> None:
++    ctx.submit(STUDENT)
++
++
++@then("the attempt is graded with the question as it is at submission")
++def graded_at_submission(ctx: Context) -> None:
++    assert ctx.attempt is not None and ctx.attempt["answers"][0]["score"] == "0.00"
++
++
++@given(
++    parsers.parse(
++        "two finished attempts with scores {first:d} and {second:d} for a question worth {points:d} points"
++    )
++)
++def two_scored(ctx: Context, first: int, second: int, points: int) -> None:
++    ctx.questions = [
++        {"type": "single", "points": points, "correct": 1, "options": ["A", "B"]}
++    ]
++    ctx.plan = [
++        {"email": STUDENT, "answers": {0: 1}},
++        {"email": STUDENT, "answers": {0: 0}},
++    ]
++
++
++@when(
++    parsers.parse(
++        "the owner regrades the question with keep the better score and a penalty of {n:d}"
++    )
++)
++def keep_better_penalty(ctx: Context, n: int) -> None:
++    ctx.build()
++    ctx.response = ctx.regrade(0, {"penalty": n, "keep_better": True}, OWNER)
++
++
++@then("the first attempt keeps its score of 4")
++def first_keeps(ctx: Context) -> None:
++    attempts = {a["number"]: a for a in _owner_attempts(ctx)}
++    assert attempts[1]["score"] == "4.00"
++
++
++@then("the second attempt is graded as 0")
++def second_zero(ctx: Context) -> None:
++    attempts = {a["number"]: a for a in _owner_attempts(ctx)}
++    assert attempts[2]["score"] == "0.00"
++
++
++@given("a finished attempt on a quiz")
++def finished_plain(ctx: Context) -> None:
++    ctx.questions = [
++        {"type": "single", "points": 4, "correct": 1, "options": ["A", "B"]}
++    ]
++    ctx.play_attempt(STUDENT, {})
++
++
++@when(
++    "the owner regrades a question with keep the better score and a new number of points"
++)
++def keep_better_points(ctx: Context) -> None:
++    ctx.response = ctx.regrade(0, {"keep_better": True, "points": 5}, OWNER)
++
++
++@then("the regrade is refused")
++def regrade_refused(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 422
++
++
++@given("a multiple-choice question with a penalty of 0")
++def multiple_penalty_zero(ctx: Context) -> None:
++    ctx.questions = [
++        {
++            "type": "multiple",
++            "points": 5,
++            "penalty": 0,
++            "correct": [0],
++            "options": ["A", "B", "C"],
++        }
++    ]
++
++
++@when(parsers.parse("the owner regrades it with a penalty of {n:d}"))
++def regrade_penalty(ctx: Context, n: int) -> None:
++    ctx.build()
++    ctx.response = ctx.regrade(0, {"penalty": n}, OWNER)
++
++
++@given(
++    parsers.parse(
++        "a finished attempt where a question worth {points:d} points was answered correctly"
++    )
++)
++def finished_correct(ctx: Context, points: int) -> None:
++    ctx.questions = [
++        {"type": "single", "points": points, "correct": 1, "options": ["A", "B"]}
++    ]
++    ctx.play_attempt(STUDENT, {0: 1})
++
++
++@when("the owner voids the question")
++def void_it(ctx: Context) -> None:
++    ctx.response = ctx.regrade(0, {"void": True}, OWNER)
++
++
++@then(parsers.parse("the attempt score excludes the {points:d} points"))
++def excludes(ctx: Context, points: int) -> None:
++    view = _owner_view(ctx)
++    assert view.json()["score"] == "0.00"
++
++
++@when("the owner restores the question")
++def restore_it(ctx: Context) -> None:
++    ctx.response = ctx.regrade(0, {"void": False}, OWNER)
++
++
++@then(parsers.parse("the attempt score includes the {points:d} points again"))
++def includes_again(ctx: Context, points: int) -> None:
++    view = _owner_view(ctx)
++    assert view.json()["score"] == f"{points:d}.00"
++
++
++@when(parsers.parse('"{email}" tries to change a question'))
++def student_changes(ctx: Context, email: str) -> None:
++    ctx.response = ctx.regrade(0, {"points": 3}, email)
++
++
++# ---------------------------------------------------------------------------
++# Scores set by hand
++# ---------------------------------------------------------------------------
++
++
++def _override(ctx: Context, score: str, email: str = OWNER) -> httpx.Response:
++    return ctx.request(
++        "PUT",
++        f"/api/v1/attempts/{ctx.attempt_id}/overrides/{ctx.question_ids[0]}",
++        email,
++        {"score": score},
++    )
++
++
++@given(
++    parsers.parse(
++        "a finished attempt where a question worth {points:d} points scored 0"
++    )
++)
++def finished_scored_zero(ctx: Context, points: int) -> None:
++    ctx.questions = [
++        {"type": "single", "points": points, "correct": 1, "options": ["A", "B"]}
++    ]
++    ctx.play_attempt(STUDENT, {0: 0})
++
++
++@when(parsers.parse('the owner sets that question\'s score to "{score}"'))
++def set_that_score(ctx: Context, score: str) -> None:
++    ctx.response = _override(ctx, score)
++    if ctx.response.status_code == 200:
++        ctx.attempt = ctx.response.json()
++
++
++@then(parsers.parse('the attempt score includes "{score}" for that question'))
++def attempt_includes(ctx: Context, score: str) -> None:
++    assert ctx.attempt is not None and ctx.attempt["score"] == score
++
++
++@given(
++    parsers.parse(
++        'a finished attempt where the owner has set a question\'s score to "{score}"'
++    )
++)
++def finished_with_override(ctx: Context, score: str) -> None:
++    ctx.questions = [
++        {"type": "single", "points": 10, "correct": 1, "options": ["A", "B"]}
++    ]
++    ctx.play_attempt(STUDENT, {0: 0})
++    response = _override(ctx, score)
++    assert response.status_code == 200, response.text
++    ctx.pinned = True
++
++
++@when("the owner regrades that question with a penalty of 1 and the answer is wrong")
++def regrade_wrong_penalty(ctx: Context) -> None:
++    ctx.response = ctx.regrade(0, {"penalty": 1}, OWNER)
++
++
++@then(parsers.parse('the question still scores "{score}"'))
++def still_scores(ctx: Context, score: str) -> None:
++    view = _owner_view(ctx)
++    assert view.json()["answers"][0]["score"] == score
++
++
++@given(
++    parsers.parse(
++        'the owner has since regraded the question so that its graded score is "{score}"'
++    )
++)
++def since_regraded(ctx: Context, score: str) -> None:
++    # The attempt answered option 0, so making option 0 correct makes the answer right.
++    response = ctx.regrade(0, {"correct": 0, "points": int(score.split(".")[0])}, OWNER)
++    assert response.status_code == 200, response.text
++
++
++@when("the owner removes the hand-set score")
++def remove_override(ctx: Context) -> None:
++    ctx.response = ctx.request(
++        "DELETE",
++        f"/api/v1/attempts/{ctx.attempt_id}/overrides/{ctx.question_ids[0]}",
++        OWNER,
++    )
++
++
++@given(parsers.parse("a finished attempt on a question worth {points:d} points"))
++def finished_on_question(ctx: Context, points: int) -> None:
++    ctx.questions = [
++        {"type": "single", "points": points, "correct": 1, "options": ["A", "B"]}
++    ]
++    ctx.play_attempt(STUDENT, {0: 1})
++
++
++@when(parsers.parse('the owner sets the score to "{score}"'))
++def set_score(ctx: Context, score: str) -> None:
++    ctx.response = _override(ctx, score)
++
++
++@then("the score is refused")
++def score_refused(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 422
++
++
++@then("the score is accepted")
++def score_accepted(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 200
++
++
++@when("the owner tries to set a score on a question")
++def set_on_in_progress(ctx: Context) -> None:
++    ctx.response = _override(ctx, "1.00")
++
++
++@then("the request is refused because the attempt is not finished")
++def not_finished_refused(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 409
++
++
++@given("a finished attempt with no hand-set scores")
++def finished_no_overrides(ctx: Context) -> None:
++    ctx.questions = [
++        {"type": "single", "points": 4, "correct": 1, "options": ["A", "B"]}
++    ]
++    ctx.play_attempt(STUDENT, {0: 1})
++
++
++@when("the owner tries to remove a hand-set score")
++def remove_missing(ctx: Context) -> None:
++    ctx.response = ctx.request(
++        "DELETE",
++        f"/api/v1/attempts/{ctx.attempt_id}/overrides/{ctx.question_ids[0]}",
++        OWNER,
++    )
++
++
++@then("the request is refused because there is none")
++def none_refused(ctx: Context) -> None:
++    assert ctx.response is not None and ctx.response.status_code == 404
++
++
++@given(parsers.parse('a finished attempt on a quiz owned by "{owner}"'))
++def finished_owned(ctx: Context, owner: str) -> None:
++    ctx.headers(owner)
++    ctx.questions = [
++        {"type": "single", "points": 4, "correct": 1, "options": ["A", "B"]}
++    ]
++    ctx.play_attempt(STUDENT, {0: 1})
++
++
++@when(parsers.parse('"{email}" tries to set a score by hand'))
++def student_sets_score(ctx: Context, email: str) -> None:
++    ctx.response = _override(ctx, "1.00", email)
++
++
++# ---------------------------------------------------------------------------
++# Results
++# ---------------------------------------------------------------------------
++
++
++def _bank(ctx: Context) -> None:
++    if not ctx.questions:
++        ctx.questions = [
++            {"type": "single", "points": p, "correct": 1, "options": ["A", "B"]}
++            for p in range(1, 11)
++        ]
++
++
++def _score_attempt(ctx: Context, email: str, points: int) -> None:
++    """One finished attempt whose score is `points`: answer the question worth that many points."""
++    ctx.play_attempt(email, {points - 1: 1})
++
++
++@given("a quiz that counts the best attempt")
++def counts_best(ctx: Context) -> None:
++    ctx.settings_with(scoring="best")
++    _bank(ctx)
++
++
++@given("a quiz that counts the last attempt")
++def counts_last(ctx: Context) -> None:
++    ctx.settings_with(scoring="last")
++    _bank(ctx)
++
++
++@given("a quiz that counts the average attempt")
++def counts_average(ctx: Context) -> None:
++    ctx.settings_with(scoring="average")
++    _bank(ctx)
++
++
++@given(
++    parsers.parse(
++        '"{email}" has finished attempts with scores {first:d} and {second:d}'
++    )
++)
++def scores_two(ctx: Context, email: str, first: int, second: int) -> None:
++    ctx.build()
++    _score_attempt(ctx, email, first)
++    _score_attempt(ctx, email, second)
++
++
++@given(
++    parsers.parse(
++        '"{email}" has finished attempts numbered 1 with score {first:d} and 2 with score {second:d}'
++    )
++)
++def scores_numbered(ctx: Context, email: str, first: int, second: int) -> None:
++    ctx.build()
++    _score_attempt(ctx, email, first)
++    _score_attempt(ctx, email, second)
++
++
++@given(parsers.parse('"{email}" has finished attempts with score {score:d}'))
++def score_one(ctx: Context, email: str, score: int) -> None:
++    ctx.build()
++    _score_attempt(ctx, email, score)
++
++
++@given(parsers.parse('"{first}" and "{second}" each have a best score of {score:d}'))
++def two_best(ctx: Context, first: str, second: str, score: int) -> None:
++    ctx.build()
++    _score_attempt(ctx, first, score)
++    _score_attempt(ctx, second, score)
++
++
++@given(parsers.parse('"{email}" has a best score of {score:d}'))
++def one_best(ctx: Context, email: str, score: int) -> None:
++    ctx.build()
++    _score_attempt(ctx, email, score)
++
++
++@given(parsers.parse('"{email}" has a submitted attempt'))
++def results_submitted(ctx: Context, email: str) -> None:
++    ctx.build()
++    ctx.play_attempt(email, {})
++
++
++@given(parsers.parse('"{email}" has an attempt still in progress'))
++def results_in_progress(ctx: Context, email: str) -> None:
++    ctx.build()
++    ctx.start(email, ctx.now)
++
++
++@when("the owner views the results")
++def owner_results(ctx: Context) -> None:
++    ctx.response = ctx.request("GET", f"/api/v1/quizzes/{ctx.quiz_id}/results", OWNER)
++    ctx.results = ctx.response.json() if ctx.response.status_code == 200 else None
++
++
++@then(parsers.parse("the results list {listing} with ranks {ranks}"))
++def results_list(ctx: Context, listing: str, ranks: str) -> None:
++    emails = re.findall(r'"([^"]+)"', listing)
++    expected_ranks = [int(x) for x in re.findall(r"\d+", ranks)]
++    assert ctx.results is not None
++    assert [r["email"] for r in ctx.results] == emails
++    assert [r["rank"] for r in ctx.results] == expected_ranks
++
++
++@then("each result shows the number of finished attempts")
++def counts_shown(ctx: Context) -> None:
++    attempts = _owner_attempts(ctx)
++    per_user: dict[str, int] = {}
++    for attempt in attempts:
++        if attempt["status"] != "in_progress":
++            per_user[attempt["user_id"]] = per_user.get(attempt["user_id"], 0) + 1
++    email_of = {v: k for k, v in ctx.user_ids.items()}
++    assert {r["email"]: r["attempts"] for r in ctx.results or []} == {
++        email_of[uid]: n for uid, n in per_user.items()
++    }
++
++
++@then(parsers.parse('"{email}" has a score of "{score}"'))
++def has_score(ctx: Context, email: str, score: str) -> None:
++    rows = [r for r in ctx.results or [] if r["email"] == email]
++    assert rows and rows[0]["score"] == score
++
++
++@then(parsers.parse('only "{email}" is listed'))
++def only_listed(ctx: Context, email: str) -> None:
++    assert ctx.results is not None and [r["email"] for r in ctx.results] == [email]
++
++
++@when(parsers.parse('"{email}" tries to view the results'))
++def student_results(ctx: Context, email: str) -> None:
++    ctx.response = ctx.request("GET", f"/api/v1/quizzes/{ctx.quiz_id}/results", email)
+diff --git a/tests/integration/test_quiz_endpoints.py b/tests/integration/test_quiz_endpoints.py
+new file mode 100644
+index 0000000..feb4d5b
+--- /dev/null
++++ b/tests/integration/test_quiz_endpoints.py
+@@ -0,0 +1,142 @@
++"""HTTP-level checks for quiz endpoints that the BDD scenarios do not cover."""
++
++import asyncio
++from collections.abc import Iterator
++from pathlib import Path
++from typing import Any
++
++import pytest
++from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
++from sqlalchemy.pool import NullPool
++from starlette.testclient import TestClient
++
++from src.db.base import Base
++from src.db.session import get_db
++from src.main import app
++
++NOW = "2027-03-01T10:00:00+00:00"
++PASSWORD = "ValidPass1"
++
++
++@pytest.fixture
++def client(tmp_path: Path) -> Iterator[TestClient]:
++    url = f"sqlite+aiosqlite:///{tmp_path / 'endpoints.db'}"
++    engine = create_async_engine(url, poolclass=NullPool)
++
++    async def create() -> None:
++        async with engine.begin() as connection:
++            await connection.run_sync(Base.metadata.create_all)
++
++    asyncio.run(create())
++    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
++
++    async def override_get_db() -> Any:
++        async with factory() as session:
++            yield session
++
++    app.dependency_overrides[get_db] = override_get_db
++    with TestClient(app, raise_server_exceptions=False) as test_client:
++        yield test_client
++    app.dependency_overrides.clear()
++    asyncio.run(engine.dispose())
++
++
++def _header(client: TestClient, email: str) -> dict[str, str]:
++    client.post("/api/v1/auth/register", json={"email": email, "password": PASSWORD})
++    token = client.post(
++        "/api/v1/auth/login", json={"email": email, "password": PASSWORD}
++    ).json()["access_token"]
++    return {"Authorization": f"Bearer {token}"}
++
++
++def _quiz_body() -> dict[str, Any]:
++    return {
++        "title": "Quiz",
++        "opens_at": "2027-03-01T00:00:00+00:00",
++        "closes_at": "2027-03-02T00:00:00+00:00",
++        "time_limit_minutes": 30,
++        "questions": [
++            {
++                "type": "single",
++                "text": "Pick",
++                "points": 5,
++                "options": ["A", "B"],
++                "correct": 1,
++            }
++        ],
++    }
++
++
++def test_now_is_required_and_must_have_an_offset(client: TestClient) -> None:
++    owner = _header(client, "owner@example.com")
++    missing = client.get(
++        "/api/v1/quizzes/00000000-0000-0000-0000-000000000000", headers=owner
++    )
++    naive = client.get(
++        "/api/v1/quizzes/00000000-0000-0000-0000-000000000000",
++        headers=owner,
++        params={"now": "2027-03-01T10:00:00"},
++    )
++    assert missing.status_code == 422
++    assert naive.status_code == 422
++
++
++def test_unknown_and_malformed_ids(client: TestClient) -> None:
++    owner = _header(client, "owner@example.com")
++    unknown = client.get(
++        "/api/v1/quizzes/00000000-0000-0000-0000-000000000000",
++        headers=owner,
++        params={"now": NOW},
++    )
++    malformed = client.get(
++        "/api/v1/quizzes/not-a-uuid", headers=owner, params={"now": NOW}
++    )
++    assert unknown.status_code == 404
++    assert malformed.status_code == 422
++
++
++def test_owner_sees_correct_answers_and_others_do_not(client: TestClient) -> None:
++    owner = _header(client, "owner@example.com")
++    student = _header(client, "student@example.com")
++    quiz_id = client.post(
++        "/api/v1/quizzes", json=_quiz_body(), headers=owner, params={"now": NOW}
++    ).json()["id"]
++    as_owner = client.get(
++        f"/api/v1/quizzes/{quiz_id}", headers=owner, params={"now": NOW}
++    )
++    as_student = client.get(
++        f"/api/v1/quizzes/{quiz_id}", headers=student, params={"now": NOW}
++    )
++    assert as_owner.json()["questions"][0]["correct"] == 1
++    assert "correct" not in as_student.json()["questions"][0]
++    assert "tolerance" not in as_student.json()["questions"][0]
++
++
++def test_extension_for_unknown_user_is_404_and_for_student_is_403(
++    client: TestClient,
++) -> None:
++    owner = _header(client, "owner@example.com")
++    student = _header(client, "student@example.com")
++    quiz_id = client.post(
++        "/api/v1/quizzes", json=_quiz_body(), headers=owner, params={"now": NOW}
++    ).json()["id"]
++    unknown = client.put(
++        f"/api/v1/quizzes/{quiz_id}/extensions/00000000-0000-0000-0000-000000000000",
++        headers=owner,
++        params={"now": NOW},
++        json={"extra_minutes": 5},
++    )
++    student_id = client.get("/api/v1/auth/me", headers=student).json()["id"]
++    by_student = client.put(
++        f"/api/v1/quizzes/{quiz_id}/extensions/{student_id}",
++        headers=student,
++        params={"now": NOW},
++        json={"extra_minutes": 5},
++    )
++    assert unknown.status_code == 404
++    assert by_student.status_code == 403
++
++
++def test_unauthenticated_requests_are_401(client: TestClient) -> None:
++    response = client.post("/api/v1/quizzes", json=_quiz_body(), params={"now": NOW})
++    assert response.status_code == 401
+diff --git a/tests/integration/test_quiz_migration.py b/tests/integration/test_quiz_migration.py
+new file mode 100644
+index 0000000..360a5e2
+--- /dev/null
++++ b/tests/integration/test_quiz_migration.py
+@@ -0,0 +1,58 @@
++"""The quiz migration must build the same schema as the SQLAlchemy models, on SQLite."""
++
++import os
++import subprocess
++import sys
++from pathlib import Path
++
++from alembic.autogenerate import compare_metadata
++from alembic.migration import MigrationContext
++from sqlalchemy import create_engine, inspect
++
++import src.models  # noqa: F401 - registers every model with Base.metadata
++from src.db.base import Base
++
++ROOT = Path(__file__).resolve().parents[2]
++QUIZ_TABLES = {
++    "quizzes",
++    "quiz_questions",
++    "quiz_extensions",
++    "quiz_attempts",
++    "attempt_answers",
++    "attempt_overrides",
++}
++
++
++def _alembic(url: str, *args: str) -> None:
++    env = {**os.environ, "DATABASE_URL": url}
++    subprocess.run(
++        [sys.executable, "-m", "alembic", *args],
++        cwd=ROOT,
++        env=env,
++        check=True,
++        capture_output=True,
++    )
++
++
++def test_upgrade_head_matches_models_and_downgrade_removes_quiz_tables(
++    tmp_path: Path,
++) -> None:
++    db_path = tmp_path / "migrated.db"
++    url = f"sqlite+aiosqlite:///{db_path}"
++
++    _alembic(url, "upgrade", "head")
++    engine = create_engine(f"sqlite:///{db_path}")
++    with engine.connect() as connection:
++        differences = compare_metadata(
++            MigrationContext.configure(connection), Base.metadata
++        )
++        tables = set(inspect(connection).get_table_names())
++    assert differences == []
++    assert QUIZ_TABLES <= tables
++
++    _alembic(url, "downgrade", "0001")
++    with engine.connect() as connection:
++        remaining = set(inspect(connection).get_table_names())
++    engine.dispose()
++    assert not (QUIZ_TABLES & remaining)
++    assert "users" in remaining
+diff --git a/tests/unit/test_quiz_grading.py b/tests/unit/test_quiz_grading.py
+new file mode 100644
+index 0000000..cd2ef6f
+--- /dev/null
++++ b/tests/unit/test_quiz_grading.py
+@@ -0,0 +1,121 @@
++"""Pure grading rules for timed quizzes (no database)."""
++
++import pytest
++
++from src.services.quiz_grading import (
++    QuestionRules,
++    Scored,
++    attempt_totals,
++    div_half_up,
++    format_h,
++    grade_question,
++    normalize_text,
++    passed,
++    percent_h,
++)
++
++
++def single(points: int = 10, penalty: int = 0, correct: int = 1) -> QuestionRules:
++    return QuestionRules("single", points, penalty, ["A", "B", "C"], correct, None)
++
++
++def multiple(points: int, correct: list[int], penalty: int = 0) -> QuestionRules:
++    return QuestionRules("multiple", points, penalty, list("ABCDEFGHIJ"), correct, None)
++
++
++def number(
++    correct: str, tolerance: str, points: int = 8, penalty: int = 0
++) -> QuestionRules:
++    return QuestionRules("number", points, penalty, None, correct, tolerance)
++
++
++def text(accepted: list[str], points: int = 5, penalty: int = 0) -> QuestionRules:
++    return QuestionRules("text", points, penalty, None, accepted, None)
++
++
++def test_single_right_wrong_and_unanswered() -> None:
++    assert grade_question(single(10, 3), 1) == 1000
++    assert grade_question(single(10, 3), 0) == -300
++    assert grade_question(single(10, 3), None) == 0
++
++
++@pytest.mark.parametrize(
++    ("answer", "expected"),
++    [("2.6", 800), ("2.61", 0), ("2.4", 800), ("2.5", 800), ("-2.5", 0)],
++)
++def test_number_within_tolerance(answer: str, expected: int) -> None:
++    assert grade_question(number("2.5", "0.1"), answer) == expected
++
++
++def test_number_compares_exact_decimals_not_floats() -> None:
++    assert grade_question(number("0.3", "0"), "0.30") == 800
++    assert grade_question(number("0", "0.000001"), "0.000001") == 800
++
++
++@pytest.mark.parametrize(
++    ("answer", "expected"),
++    [("  red   fox ", 500), ("BLUE", 500), ("red", 0), ("", 0), ("redfox", 0)],
++)
++def test_text_ignores_case_and_spacing(answer: str, expected: int) -> None:
++    assert grade_question(text(["Red  Fox", "blue"]), answer) == expected
++
++
++def test_normalize_text_collapses_internal_whitespace() -> None:
++    assert normalize_text("  A \t B\n C ") == "a b c"
++
++
++@pytest.mark.parametrize(
++    ("chosen", "expected"),
++    [
++        ([0, 1], 600),
++        ([0, 1, 2], 900),
++        ([0, 3], 0),
++        ([0, 1, 3, 4], 0),
++        ([], 0),
++        ([3], 0),
++    ],
++)
++def test_multiple_partial_credit_never_negative(
++    chosen: list[int], expected: int
++) -> None:
++    assert grade_question(multiple(9, [0, 1, 2]), chosen) == expected
++
++
++def test_multiple_rounds_half_up() -> None:
++    # 10 points, 3 correct, 1 right: 3.333... -> 3.33; 2 right: 6.666... -> 6.67
++    assert grade_question(multiple(10, [0, 1, 2]), [0]) == 333
++    assert grade_question(multiple(10, [0, 1, 2]), [0, 1]) == 667
++
++
++def test_div_half_up() -> None:
++    assert div_half_up(5, 2) == 3
++    assert div_half_up(4, 2) == 2
++    assert div_half_up(1, 3) == 0
++    assert div_half_up(-5, 2) == -3
++
++
++def test_attempt_totals_ignore_void_and_floor_at_zero() -> None:
++    items = [Scored(5, False, -500), Scored(2, False, 200), Scored(10, True, 1000)]
++    assert attempt_totals(items) == (0, 700)
++    assert attempt_totals([Scored(5, False, 500), Scored(10, True, -1000)]) == (
++        500,
++        500,
++    )
++
++
++def test_percent_rounds_half_up_and_pass_uses_unrounded_value() -> None:
++    assert percent_h(14999, 30000) == 5000
++    assert format_h(percent_h(14999, 30000)) == "50.00"
++    assert passed(14999, 30000, 50) is False
++    assert passed(15000, 30000, 50) is True
++
++
++def test_zero_maximum_is_never_passed() -> None:
++    assert passed(0, 0, 0) is False
++
++
++@pytest.mark.parametrize(
++    ("value", "text_out"), [(0, "0.00"), (5, "0.05"), (725, "7.25"), (-300, "-3.00")]
++)
++def test_format_two_decimals(value: int, text_out: str) -> None:
++    assert format_h(value) == text_out
