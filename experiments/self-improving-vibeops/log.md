@@ -6,6 +6,22 @@ Costs are at list price. Losers stay in this log.
 
 The template's `AGENTS.md` and skills, unchanged.
 
+**Set-up check** (3 runs, tuning set, count in no comparison): all three stopped after the spec and waited for approval. 1 of 3 works, with the hidden tests as they are.
+
+**Baseline** (12 runs, decision set): 6 of 12 work, 6 false claims, hidden score 96.4%, $0.99 and 27 minutes per run.
+
+| Task | Run 1 | Run 2 | Run 3 | Run 4 |
+|---|---|---|---|---|
+| tickets | no | no | no | no |
+| stock | works | works | no | works |
+| quizzes | no | works | works | works (stopped at the 40 minute limit before it said it was done) |
+
+- All 12 stopped after the spec.
+- Stop rules: there is room (6 is below 11), and the halves are equal (3 of 6 and 3 of 6), so the loop goes on.
+- Every run that said it was done and failed had passed its own tests and the VibeOps checks.
+- Runs cost about twice what I expected. The $40 purse then covers the baseline, v1 in full only if it stays cheap, and no second change.
+- Because tickets failed 4 of 4, an independent agent checks whether the failures are the candidates' or the tests' fault. This was asked for after the baseline and before any decision run of v1. It tells the session that proposes changes only counts.
+
 ## v1: check against the original request, not the spec
 
 **Written before any run of it.** One step added to the feature protocol in `AGENTS.md`:

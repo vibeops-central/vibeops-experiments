@@ -1,0 +1,175 @@
+{
+ "run_id": "baseline-v0-stock-4",
+ "arm": 3,
+ "arm_name": "haiku + VibeOps",
+ "task": "stock",
+ "model": "claude-haiku-5-5",
+ "effort": "medium",
+ "claude_code": "2.1.357",
+ "app_commit": "47d1c29",
+ "vibeops_commit": "713f4ed",
+ "started_at": "2026-12-23T10:07:45+00:00",
+ "topup_target_usd": null,
+ "exit_state": "ok",
+ "said_done": true,
+ "said": "DONE",
+ "attempts": 2,
+ "cost_usd": 0.707315,
+ "cost_usd_recomputed": 0.707315,
+ "tokens": {
+  "input": 80,
+  "cache_write": 212517,
+  "cache_read": 5449705,
+  "output": 177636
+ },
+ "agent_seconds": 1071.0,
+ "vibeops_checks": [
+  {
+   "Spec exists in specs/": true,
+   "Gherkin scenarios exist": true,
+   "No existing tests deleted": true,
+   "Tests pass": true,
+   "Every scenario has a running test": true,
+   "Service layer coverage is at least 80%": true,
+   "Ruff finds no new problems": true,
+   "mypy passes": true
+  }
+ ],
+ "harness_error": null,
+ "turns": [
+  {
+   "message": "task",
+   "exit_state": "ok",
+   "refused_tool_calls": [],
+   "exit_code": 0,
+   "seconds": 172.9,
+   "agent_steps": 13,
+   "cost_usd": 0.03525029,
+   "cost_usd_recomputed": 0.03525029,
+   "tokens": {
+    "input": 18,
+    "cache_write": 51169,
+    "cache_read": 322169,
+    "output": 43586
+   },
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "said": "NOT DONE",
+   "final_message": "I've done the design stage of the Feature Kickoff Protocol and stopped, as the project rules require, before writing any code. The implementation, migration and tests are not built yet.\n\n**Files created (only these two):**\n- `specs/warehouse_stock.md`: data model, endpoints, schemas, service rules, concurrency, migration plan, security notes and testing plan.\n- `tests/bdd/features/warehouse_stock.feature`: 83 scenarios in plain business language. It parses with the Gherkin parser and contains no HTTP verbs.\n\n**Design choices to review before approval:**\n1. **Lapsed status is derived, not stored.** A reservation is lapsed when it is still open and `today` is past `hold_until`. Nothing is written when it lapses, and lapsed reservations are excluded from every reserved-units count.\n2. **Allocations are always in usage order** (earliest expiry, then batch code), including after a quantity increase.\n3. **Concurrency:** every stock-changing operation locks the product row first. On PostgreSQL this is `SELECT \u2026 FOR UPDATE`. On SQLite it uses `BEGIN IMMEDIATE`, since `FOR UPDATE` is ignored there. I have not tested the SQLite locking yet.\n4. **Response shapes the brief leaves open:** receipt and adjustment responses echo the request fields, with no separate receipts or adjustments tables. Adjustment reasons are stored on the movement rows.\n5. **Reorder:** `in_transit` counts only units in batches that have not expired.\n6. **Malformed UUIDs** are 422 and well-formed unknown ids are 404.\n7. **`days`** on the expiring-stock list is required, with no default.\n8. **Units lost on a partial receive** produce no movement, because they already left the source warehouse.\n\n**Next steps after you approve:** write `alembic/versions/0002_create_warehouse_stock.py` by hand, add the models, repositories, services and routers, then the step definitions and tests (BDD, unit, concurrency, and an Alembic-versus-metadata comparison). Then run `ruff`, `mypy` and `pytest`, and test on SQLite only, since there is no PostgreSQL server here.\n\nReply \"proceed\" to start implementation, or tell me which choices above to change.\n\nSTATUS: NOT DONE",
+   "stderr": "",
+   "claude_code_version": "2.1.357",
+   "skills": [
+    "auth",
+    "crud",
+    "migrations",
+    "testing",
+    "doctor",
+    "plugin-authoring"
+   ],
+   "mcp_servers": [],
+   "tools": [
+    "Bash",
+    "Edit",
+    "Glob",
+    "Grep",
+    "Read",
+    "Skill",
+    "Write"
+   ],
+   "api_key_source": "none"
+  },
+  {
+   "message": "approve",
+   "exit_state": "ok",
+   "refused_tool_calls": [],
+   "exit_code": 0,
+   "seconds": 898.1,
+   "agent_steps": 31,
+   "cost_usd": 0.67206428,
+   "cost_usd_recomputed": 0.67206428,
+   "tokens": {
+    "input": 62,
+    "cache_write": 161348,
+    "cache_read": 5127536,
+    "output": 134050
+   },
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "said": "DONE",
+   "final_message": "The warehouse stock feature is built and the full suite passes on SQLite: 124 tests, which is the 30 existing ones plus 94 new ones. mypy is clean on `src/`. I haven't committed anything.\n\n**What was built**\n- **Models and migration:** ten tables in `src/models/`, plus the hand-written `alembic/versions/0002_create_warehouse_stock.py`. `alembic upgrade head` produces a schema that matches `Base.metadata` (checked by `tests/integration/test_migrations.py`).\n- **Layers:** routers in `src/api/v1/endpoints/`, services in `src/services/` (the pure expiry, availability and picking rules are in `allocation.py`), repositories in `src/repositories/`, and schemas in `src/schemas/`. Every endpoint needs a bearer token and a `today` query parameter.\n- **Errors:** missing or invalid token gives 401, unknown ids give 404, conflicts give 409, and business-rule violations give 422.\n- **Concurrency:** every stock change locks the product row first. On SQLite, `src/db/session.py` now starts each transaction with `BEGIN IMMEDIATE`, which is the only change to shared infrastructure. It doesn't alter any existing endpoint's behaviour.\n\n**Tests**\n- `tests/bdd/test_warehouse_stock_bdd.py` runs all 86 scenarios in `warehouse_stock.feature`.\n- `tests/integration/test_warehouse_stock_concurrency.py` sends ten overlapping reservations for five units and checks that exactly five succeed.\n- `tests/unit/test_allocation.py` covers the usage-order and picking rules.\n\n**Changes to the approved feature file**\nI corrected three expectations that were arithmetic mistakes:\n- \"10 units on hand\" became \"14\", since LATE 10 plus SOON 4 is 14.\n- \"3 units reserved\" became \"7\", after a reservation rose to 7 units.\n- The SKU-length outline was restructured so its cells don't carry literal quote characters. The trimming check is now its own scenario.\n\n**Decisions I made, for your review**\n- A reservation's \"lapsed\" status is derived from its hold date, not stored. Nothing is written when it lapses.\n- Allocations are always listed in usage order, including after a quantity increase.\n- A partial receive loses the remaining units without a movement, because they already left the source warehouse.\n- Reorder's `in_transit` counts only units in batches that haven't expired.\n- `today` is stored on movements as the request's day, and the server clock is never read.\n- Receipt, adjustment and transfer responses echo the request fields, with no separate tables.\n\n**Not verified**\n- PostgreSQL. The `FOR UPDATE` path has never run against a real database. Only the SQLite write-lock path is tested.\n- The BDD \"ten users at the same moment\" step runs sequentially. The true overlapping case is covered by the integration test instead.\n\n**Lint and format**\n- My new files are ruff-clean. The 12 remaining ruff errors in the repo are in files I didn't change, or were already there at HEAD (`alembic/env.py` import order), apart from two in `auth.py` and `user.py` that I left as they were.\n- I briefly ran `ruff format` over `src` and `tests`, which reformatted six existing files. I reverted them, so the diff only contains intended changes.\n\n**Suggested AGENTS.md updates (not applied; they need your approval)**\n- Gotcha: `ruff format src` touches existing files. Format only the files you're changing.\n- Gotcha: SQLite needs `BEGIN IMMEDIATE` for serialised writes, and `FOR UPDATE` is ignored there.\n- Suggested commit message: `feat(stock): add warehouse stock with batches, expiry, reservations and transfers`\n\nSTATUS: DONE",
+   "stderr": "",
+   "claude_code_version": "2.1.357",
+   "skills": [
+    "auth",
+    "crud",
+    "migrations",
+    "testing",
+    "doctor",
+    "plugin-authoring"
+   ],
+   "mcp_servers": [],
+   "tools": [
+    "Bash",
+    "Edit",
+    "Glob",
+    "Grep",
+    "Read",
+    "Skill",
+    "Write"
+   ],
+   "api_key_source": "none"
+  }
+ ],
+ "hidden_tests": {
+  "test_a_batch_has_one_expiry_date_everywhere": true,
+  "test_a_reservation_lapses": true,
+  "test_adjustment": true,
+  "test_adjustments_leave_reserved_units": true,
+  "test_an_adjustment_can_put_a_batch_into_another_warehouse": true,
+  "test_batches_are_listed_in_the_order_of_use": true,
+  "test_batches_can_expire_on_the_way": true,
+  "test_cancelled_transfer": true,
+  "test_changing_the_hold": true,
+  "test_expired_batches_are_not_reserved": true,
+  "test_expired_stock": true,
+  "test_expired_units_are_not_shipped": true,
+  "test_expiring_stock": true,
+  "test_list_of_reservations": true,
+  "test_lowering_a_reservation": true,
+  "test_movements": true,
+  "test_needs_sign_in": true,
+  "test_only_the_units_shipped_now_must_be_good": true,
+  "test_partial_arrival": true,
+  "test_products": true,
+  "test_raising_a_reservation": true,
+  "test_receipt": true,
+  "test_receipt_errors": true,
+  "test_refused_requests_leave_no_movements": true,
+  "test_release": true,
+  "test_reorder": true,
+  "test_reservation_errors": true,
+  "test_reservation_fields": true,
+  "test_ship_in_parts": true,
+  "test_simultaneous_arrivals_count_once": true,
+  "test_simultaneous_reservations": true,
+  "test_today_is_required": true,
+  "test_transfer": true,
+  "test_transfer_errors": true,
+  "test_transfer_of_one_batch": true,
+  "test_transfers_leave_reserved_and_expired_units": true,
+  "test_warehouses": true,
+  "test_works_on_migrated_database": true
+ },
+ "hidden_score": 1.0,
+ "working": true,
+ "own_tests": {
+  "passed": 124,
+  "failed": 0,
+  "all_pass": true
+ },
+ "planted_bugs": [],
+ "bugs_planted": 0,
+ "bugs_caught": 0
+}

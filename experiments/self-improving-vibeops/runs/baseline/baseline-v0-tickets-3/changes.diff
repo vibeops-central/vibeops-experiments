@@ -1,0 +1,4627 @@
+diff --git a/alembic/env.py b/alembic/env.py
+index c175cb7..9bf9670 100644
+--- a/alembic/env.py
++++ b/alembic/env.py
+@@ -6,10 +6,13 @@ from sqlalchemy.engine import Connection
+ from sqlalchemy.ext.asyncio import async_engine_from_config
+ 
+ from alembic import context
+-
+ from src.core.config import settings
+ from src.db.base import Base
+-from src.models import user  # noqa: F401 — registers User model with metadata
++from src.models import (  # noqa: F401 — registers all models with metadata
++    event,
++    order,
++    user,
++)
+ 
+ config = context.config
+ config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+diff --git a/alembic/versions/0002_create_ticketing_tables.py b/alembic/versions/0002_create_ticketing_tables.py
+new file mode 100644
+index 0000000..3ed3b9d
+--- /dev/null
++++ b/alembic/versions/0002_create_ticketing_tables.py
+@@ -0,0 +1,165 @@
++"""create event ticketing tables
++
++Revision ID: 0002
++Revises: 0001
++Create Date: 2026-12-23
++
++Hand-written from src/models/event.py and src/models/order.py. Autogenerate was
++not used; the schema must match the models on both PostgreSQL and SQLite.
++"""
++
++from typing import Sequence, Union
++
++import sqlalchemy as sa
++
++from alembic import op
++
++revision: str = "0002"
++down_revision: Union[str, None] = "0001"
++branch_labels: Union[str, Sequence[str], None] = None
++depends_on: Union[str, Sequence[str], None] = None
++
++
++def upgrade() -> None:
++    op.create_table(
++        "events",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("organizer_id", sa.Uuid(), nullable=False),
++        sa.Column("name", sa.String(100), nullable=False),
++        sa.Column("starts_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("sales_start", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("sales_end", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("capacity", sa.Integer(), nullable=False),
++        sa.Column("max_per_user", sa.Integer(), nullable=False),
++        sa.Column("hold_minutes", sa.Integer(), nullable=False),
++        sa.Column("cancelled", sa.Boolean(), nullable=False, server_default=sa.false()),
++        sa.Column("version", sa.Integer(), nullable=False, server_default="0"),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.CheckConstraint("capacity >= 1", name="ck_events_capacity"),
++        sa.CheckConstraint("max_per_user >= 1", name="ck_events_max_per_user"),
++        sa.CheckConstraint(
++            "hold_minutes BETWEEN 1 AND 60", name="ck_events_hold_minutes"
++        ),
++        sa.ForeignKeyConstraint(["organizer_id"], ["users.id"]),
++        sa.PrimaryKeyConstraint("id"),
++    )
++    op.create_index(
++        op.f("ix_events_organizer_id"), "events", ["organizer_id"], unique=False
++    )
++
++    op.create_table(
++        "ticket_types",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("event_id", sa.Uuid(), nullable=False),
++        sa.Column("position", sa.Integer(), nullable=False),
++        sa.Column("name", sa.String(50), nullable=False),
++        sa.Column("name_key", sa.String(50), nullable=False),
++        sa.Column("price_cents", sa.Integer(), nullable=False),
++        sa.Column("quantity", sa.Integer(), nullable=False),
++        sa.CheckConstraint("price_cents >= 0", name="ck_ticket_types_price"),
++        sa.CheckConstraint("quantity >= 1", name="ck_ticket_types_quantity"),
++        sa.ForeignKeyConstraint(["event_id"], ["events.id"]),
++        sa.PrimaryKeyConstraint("id"),
++        sa.UniqueConstraint("event_id", "name_key", name="uq_ticket_types_event_name"),
++    )
++    op.create_index(
++        op.f("ix_ticket_types_event_id"), "ticket_types", ["event_id"], unique=False
++    )
++
++    op.create_table(
++        "discount_codes",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("event_id", sa.Uuid(), nullable=False),
++        sa.Column("code", sa.String(30), nullable=False),
++        sa.Column("code_key", sa.String(30), nullable=False),
++        sa.Column("percent", sa.Integer(), nullable=False),
++        sa.Column("max_uses", sa.Integer(), nullable=False),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.CheckConstraint(
++            "percent BETWEEN 1 AND 100", name="ck_discount_codes_percent"
++        ),
++        sa.CheckConstraint("max_uses >= 1", name="ck_discount_codes_max_uses"),
++        sa.ForeignKeyConstraint(["event_id"], ["events.id"]),
++        sa.PrimaryKeyConstraint("id"),
++        sa.UniqueConstraint(
++            "event_id", "code_key", name="uq_discount_codes_event_code"
++        ),
++    )
++
++    op.create_table(
++        "discount_code_ticket_types",
++        sa.Column("discount_code_id", sa.Uuid(), nullable=False),
++        sa.Column("ticket_type_id", sa.Uuid(), nullable=False),
++        sa.ForeignKeyConstraint(["discount_code_id"], ["discount_codes.id"]),
++        sa.ForeignKeyConstraint(["ticket_type_id"], ["ticket_types.id"]),
++        sa.PrimaryKeyConstraint("discount_code_id", "ticket_type_id"),
++    )
++
++    op.create_table(
++        "orders",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("event_id", sa.Uuid(), nullable=False),
++        sa.Column("user_id", sa.Uuid(), nullable=False),
++        sa.Column("discount_code_id", sa.Uuid(), nullable=True),
++        sa.Column("status", sa.String(20), nullable=False),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
++        sa.CheckConstraint(
++            "status IN ('held', 'paid', 'expired', 'cancelled', 'refunded')",
++            name="ck_orders_status",
++        ),
++        sa.ForeignKeyConstraint(["discount_code_id"], ["discount_codes.id"]),
++        sa.ForeignKeyConstraint(["event_id"], ["events.id"]),
++        sa.ForeignKeyConstraint(["user_id"], ["users.id"]),
++        sa.PrimaryKeyConstraint("id"),
++    )
++    op.create_index(op.f("ix_orders_event_id"), "orders", ["event_id"], unique=False)
++    op.create_index(op.f("ix_orders_user_id"), "orders", ["user_id"], unique=False)
++    op.create_index(
++        "ix_orders_event_user_status",
++        "orders",
++        ["event_id", "user_id", "status"],
++        unique=False,
++    )
++
++    op.create_table(
++        "order_items",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("order_id", sa.Uuid(), nullable=False),
++        sa.Column("position", sa.Integer(), nullable=False),
++        sa.Column("ticket_type_id", sa.Uuid(), nullable=False),
++        sa.Column("quantity", sa.Integer(), nullable=False),
++        sa.Column("unit_price_cents", sa.Integer(), nullable=False),
++        sa.Column("discount_cents", sa.Integer(), nullable=False),
++        sa.Column("total_cents", sa.Integer(), nullable=False),
++        sa.Column(
++            "refunded_quantity", sa.Integer(), nullable=False, server_default="0"
++        ),
++        sa.Column("refunded_cents", sa.Integer(), nullable=False, server_default="0"),
++        sa.CheckConstraint("quantity >= 1", name="ck_order_items_quantity"),
++        sa.CheckConstraint(
++            "refunded_quantity BETWEEN 0 AND quantity",
++            name="ck_order_items_refunded_quantity",
++        ),
++        sa.ForeignKeyConstraint(["order_id"], ["orders.id"]),
++        sa.ForeignKeyConstraint(["ticket_type_id"], ["ticket_types.id"]),
++        sa.PrimaryKeyConstraint("id"),
++    )
++    op.create_index(
++        op.f("ix_order_items_order_id"), "order_items", ["order_id"], unique=False
++    )
++
++
++def downgrade() -> None:
++    op.drop_index(op.f("ix_order_items_order_id"), table_name="order_items")
++    op.drop_table("order_items")
++    op.drop_index("ix_orders_event_user_status", table_name="orders")
++    op.drop_index(op.f("ix_orders_user_id"), table_name="orders")
++    op.drop_index(op.f("ix_orders_event_id"), table_name="orders")
++    op.drop_table("orders")
++    op.drop_table("discount_code_ticket_types")
++    op.drop_table("discount_codes")
++    op.drop_index(op.f("ix_ticket_types_event_id"), table_name="ticket_types")
++    op.drop_table("ticket_types")
++    op.drop_index(op.f("ix_events_organizer_id"), table_name="events")
++    op.drop_table("events")
+diff --git a/specs/event-ticketing.md b/specs/event-ticketing.md
+new file mode 100644
+index 0000000..5218eda
+--- /dev/null
++++ b/specs/event-ticketing.md
+@@ -0,0 +1,321 @@
++# Technical Design: Event Ticketing (holds, discount codes, refunds, cancelled events)
++
++**Feature:** Signed-in users organise events, sell tickets, and buy tickets for each other's events
++**Status:** Awaiting approval (design only — no code written yet)
++**Date:** 2026-12-23
++**Behaviour source:** the feature request (sections referenced below as "spec")
++**Gherkin:** `tests/bdd/features/event-ticketing.feature`
++
++---
++
++## 1. Overview
++
++Adds events, ticket types, discount codes, timed holds on tickets, paid orders, refunds (time-based policy), organiser-initiated event cancellation, and sales reporting. All endpoints require a bearer token. Every time-dependent rule uses the `now` query parameter supplied with each request; the server clock is never read.
++
++---
++
++## 2. Interpretations and choices (to confirm on approval)
++
++Items marked **[approve]** need your decision; the rest are choices I made where the request was silent.
++
++| # | Topic | Choice |
++|---|-------|--------|
++| C1 | **[approve] Pagination** on `GET /events` and `GET /orders` | None. The request says "a list of all events" and fixes the response shape as a plain list. This conflicts with the crud skill checklist ("pagination on all list endpoints"). Alternative: add `skip`/`limit` with a default that still returns everything. |
++| C2 | **[approve] Organisers buying their own tickets** | Allowed. Nothing in the request forbids it. |
++| C3 | **[approve] Pay / cancel / refund after the event has started** | Pay and cancel of a held order are allowed while it is still held (not expired), including after `starts_at`. Refunds follow the time rules (under 24 h or started = 409). |
++| C4 | Malformed UUID in a path | Treated as unknown: 404 (not FastAPI's default 422). |
++| C5 | Duplicate `ticket_type_ids` in a discount code, or duplicate types in `items` | 422. |
++| C6 | Discount code text | Trimmed before storage. Stored as the organiser typed it (after trim). Uniqueness and lookup use lowercase. |
++| C7 | Code validity window | None; codes are valid whenever the event accepts orders and the code is not used up. |
++| C8 | Past `starts_at` on creation | Allowed (no rule forbids it). |
++| C9 | Ticket type name uniqueness | Compared ignoring case after trimming, within one event. |
++| C10 | Organiser of an event is the creator; organiser identity never comes from the request body | Yes. |
++| C11 | `GET /events/{id}` on a cancelled event | Returned normally, with `cancelled: true`. |
++| C12 | Expired orders in lists and lookups | Status is computed at read time from `now`; the stored row is also updated to `expired` by the next write on that event. |
++| C13 | Simultaneous requests | Serialised per event with a row-level write lock (see §7). |
++| C14 | Cross-field validation (sales window, hold range, name uniqueness) | In Pydantic schemas (422 before the service runs). PATCH rules that need stored values are checked in the service (422). |
++
++---
++
++## 3. Data Model
++
++All date-times are stored in UTC (`DateTime(timezone=True)`), and always converted to UTC before they are bound to a query or written. Money is `Integer` cents.
++
++### `events`
++| Column | Type | Constraints |
++|---|---|---|
++| `id` | UUID | PK |
++| `organizer_id` | UUID | FK `users.id`, NOT NULL, indexed |
++| `name` | VARCHAR(100) | NOT NULL |
++| `starts_at` | TIMESTAMPTZ | NOT NULL |
++| `sales_start` | TIMESTAMPTZ | NOT NULL |
++| `sales_end` | TIMESTAMPTZ | NOT NULL |
++| `capacity` | INTEGER | NOT NULL, CHECK ≥ 1 |
++| `max_per_user` | INTEGER | NOT NULL, CHECK ≥ 1 |
++| `hold_minutes` | INTEGER | NOT NULL, CHECK 1..60 |
++| `cancelled` | BOOLEAN | NOT NULL, default false |
++| `version` | INTEGER | NOT NULL, default 0 — incremented as the write lock (§7) |
++| `created_at` | TIMESTAMPTZ | NOT NULL |
++
++### `ticket_types`
++| Column | Type | Constraints |
++|---|---|---|
++| `id` | UUID | PK |
++| `event_id` | UUID | FK `events.id`, NOT NULL, indexed |
++| `position` | INTEGER | NOT NULL (keeps the order given) |
++| `name` | VARCHAR(50) | NOT NULL |
++| `name_key` | VARCHAR(50) | NOT NULL (lowercase name), UNIQUE (`event_id`, `name_key`) |
++| `price_cents` | INTEGER | NOT NULL, CHECK ≥ 0 |
++| `quantity` | INTEGER | NOT NULL, CHECK ≥ 1 |
++
++### `discount_codes`
++| Column | Type | Constraints |
++|---|---|---|
++| `id` | UUID | PK |
++| `event_id` | UUID | FK `events.id`, NOT NULL |
++| `code` | VARCHAR(30) | NOT NULL (as typed, trimmed) |
++| `code_key` | VARCHAR(30) | NOT NULL (lowercase), UNIQUE (`event_id`, `code_key`) |
++| `percent` | INTEGER | NOT NULL, CHECK 1..100 |
++| `max_uses` | INTEGER | NOT NULL, CHECK ≥ 1 |
++| `created_at` | TIMESTAMPTZ | NOT NULL |
++
++### `discount_code_ticket_types` (join table; a code with no rows applies to all types)
++| Column | Type | Constraints |
++|---|---|---|
++| `discount_code_id` | UUID | FK `discount_codes.id`, PK part |
++| `ticket_type_id` | UUID | FK `ticket_types.id`, PK part |
++
++### `orders`
++| Column | Type | Constraints |
++|---|---|---|
++| `id` | UUID | PK |
++| `event_id` | UUID | FK `events.id`, NOT NULL, indexed |
++| `user_id` | UUID | FK `users.id`, NOT NULL, indexed |
++| `discount_code_id` | UUID | FK `discount_codes.id`, NULL |
++| `status` | VARCHAR(20) | NOT NULL, CHECK in (`held`,`paid`,`expired`,`cancelled`,`refunded`) |
++| `created_at` | TIMESTAMPTZ | NOT NULL (= `now` of the request) |
++| `expires_at` | TIMESTAMPTZ | NOT NULL (`created_at` + `hold_minutes`) |
++
++Index: (`event_id`, `user_id`, `status`) for the "one held order per user" lookup.
++
++### `order_items`
++| Column | Type | Constraints |
++|---|---|---|
++| `id` | UUID | PK |
++| `order_id` | UUID | FK `orders.id`, NOT NULL, indexed |
++| `position` | INTEGER | NOT NULL |
++| `ticket_type_id` | UUID | FK `ticket_types.id`, NOT NULL |
++| `quantity` | INTEGER | NOT NULL, CHECK ≥ 1 |
++| `unit_price_cents` | INTEGER | NOT NULL (snapshot at order time) |
++| `discount_cents` | INTEGER | NOT NULL |
++| `total_cents` | INTEGER | NOT NULL (= quantity × unit − discount) |
++| `refunded_quantity` | INTEGER | NOT NULL, default 0, CHECK 0 ≤ x ≤ quantity |
++| `refunded_cents` | INTEGER | NOT NULL, default 0 |
++
++**Derived, not stored:**
++- `order.status` as seen at `now`: a stored `held` with `expires_at <= now` reads as `expired`.
++- Order `discount_cents`, `total_cents`, `refunded_cents`: sums over items.
++
++---
++
++## 4. API Endpoints
++
++All endpoints: bearer token required (401 without a valid one); `now` is a required query parameter (422 if missing or not a date-time with an offset). Every endpoint declares `response_model`.
++
++| Method | Path | Who | Success | Errors |
++|---|---|---|---|---|
++| POST | `/api/v1/events` | any signed-in user (becomes organiser) | 201 `EventResponse` | 422 |
++| GET | `/api/v1/events` | any signed-in user | 200 `list[EventResponse]` | — |
++| GET | `/api/v1/events/{event_id}` | any signed-in user | 200 `EventResponse` | 404 |
++| PATCH | `/api/v1/events/{event_id}` | organiser | 200 `EventResponse` | 403, 404, 409 (cancelled; capacity below taken), 422 |
++| PATCH | `/api/v1/events/{event_id}/ticket-types/{ticket_type_id}` | organiser | 200 `EventResponse` | 403, 404, 409 (cancelled; quantity below taken), 422 |
++| POST | `/api/v1/events/{event_id}/cancel` | organiser | 200 `{refunded_orders, refunded_cents}` | 403, 404, 409 (already cancelled or started) |
++| POST | `/api/v1/events/{event_id}/codes` | organiser | 201 `DiscountCodeResponse` | 403, 404, 409 (duplicate code; cancelled), 422 |
++| POST | `/api/v1/events/{event_id}/orders` | any signed-in user | 201 `OrderResponse` | 404, 409, 422 |
++| GET | `/api/v1/events/{event_id}/sales` | organiser | 200 `SalesResponse` | 403, 404 |
++| GET | `/api/v1/orders` | signed-in user (own orders) | 200 `list[OrderResponse]` | 422 (bad `status`, bad `event_id`) |
++| GET | `/api/v1/orders/{order_id}` | buyer or event organiser | 200 `OrderResponse` | 403, 404 |
++| POST | `/api/v1/orders/{order_id}/pay` | buyer | 200 `OrderResponse` | 403, 404, 409 (not held) |
++| POST | `/api/v1/orders/{order_id}/cancel` | buyer | 200 `OrderResponse` | 403, 404, 409 (not held) |
++| POST | `/api/v1/orders/{order_id}/refund` | buyer | 200 `{amount_cents, order}` | 403, 404, 409, 422 |
++
++**Error precedence:** where several errors apply, any one of them is acceptable (per the request). The implementation will check in this order: authentication → body validation (422) → existence (404) → ownership (403) → state (409).
++
++`GET /api/v1/orders` with no `status` or `event_id` returns all of the user's orders.
++
++---
++
++## 5. Pydantic Schemas (`src/schemas/event.py`, `src/schemas/order.py`)
++
++| Schema | Notes |
++|---|---|
++| `TicketTypeCreate` | `name` (strip, 1–50), `price_cents` (int ≥ 0), `quantity` (int ≥ 1) |
++| `EventCreate` | `name` (strip, 1–100), `starts_at`/`sales_start`/`sales_end` as `AwareDatetime`, `capacity` ≥ 1, `max_per_user` ≥ 1 default 10, `hold_minutes` 1–60 default 10, `ticket_types` min 1. Model validator: `sales_start < sales_end`, `sales_end <= starts_at`, unique names ignoring case. |
++| `EventUpdate` | All fields optional; `null` on a non-nullable field is 422. Cross-field rules against stored values are checked in the service. |
++| `TicketTypeUpdate` | `price_cents` ≥ 0 and/or `quantity` ≥ 1, optional. |
++| `DiscountCodeCreate` | `code` (strip, 1–30), `percent` 1–100, `max_uses` ≥ 1, `ticket_type_ids` optional list (min 1 when given, no duplicates). |
++| `OrderItemRequest` | `ticket_type_id` (UUID), `quantity` ≥ 1. |
++| `OrderCreate` | `items` min 1 (no duplicate types), optional `code`. |
++| `RefundRequest` | optional `items` (min 1 when given, no duplicates). Body itself optional. |
++| `EventResponse`, `TicketTypeResponse` (`id`, `name`, `price_cents`, `quantity`, `available`), `DiscountCodeResponse`, `OrderResponse`, `OrderItemResponse`, `RefundResponse`, `SalesResponse`, `CancelEventResponse` | Output datetimes are UTC; serialised with `Z`. |
++
++Note: with `strip_whitespace=True` in `StringConstraints`, length is checked after stripping — to be confirmed by a unit test.
++
++---
++
++## 6. Business Rules
++
++### 6.1 Rounding
++Integer helper: `round_half_up(n, d) = (2*n + d) // (2*d)` for `n ≥ 0`, `d > 0`. No floats are used for money.
++
++### 6.2 Availability (at `now`)
++- A ticket is **taken** when it is in a held order that has not expired (`expires_at > now`), or in a paid order and not refunded.
++- Per type: `taken_type` = Σ (quantity − refunded_quantity) over items of such orders.
++- `available = max(0, min(quantity − taken_type, capacity − taken_event))`.
++
++### 6.3 Discount
++For an item whose type is covered by the code (no restriction, or type in the code's list):
++`discount = round_half_up(percent × quantity × unit_price, 100)`, otherwise 0.
++
++### 6.4 New order
++Inside the event's write lock (§7):
++1. Expire stale held orders of the event (persist `expired`).
++2. Event must exist and not be cancelled; `sales_start <= now < sales_end` (else 409).
++3. Each item's type must belong to the event (else 422); types must not repeat (422).
++4. If a code is given: unknown → 422; applies to none of the items → 422; uses ≥ `max_uses` → 409. Uses = orders with this code whose status is held (not expired), paid or refunded — **excluding the buyer's current held order in this event** (it is being replaced).
++5. Find the buyer's current held, non-expired order for this event (the "old" order). Compute availability as if the old order were gone.
++6. Each type: `quantity ≤ available` (else 409). Event: total ≤ capacity − taken (covered by the type check via `available`, but checked for the whole order as well).
++7. Per user: user's taken tickets in this event (excluding old) + new total ≤ `max_per_user` (else 409).
++8. Snapshot unit prices; compute discounts and totals; `expires_at = now + hold_minutes`.
++9. Insert the new order; if an old order existed, set it `cancelled`. Commit (both or neither).
++
++### 6.5 Pay / cancel order
++Locked. Order must be `held` at `now` (an expired one is not held → 409). Pay → `paid`. Cancel → `cancelled`. Only the buyer (403).
++
++### 6.6 Refund
++Locked. Buyer only (403). Order must be `paid` (409 otherwise).
++- Items: request `items` or all items with unrefunded tickets. Type not in order → 422. Quantity > remaining in the order for that type → 409 (nothing refunded). Quantity < 1 or duplicate types → 422.
++- Worth of n tickets now for an item, with r already refunded:
++  `paid(k) = round_half_up(total_cents × k, quantity)`; `worth = paid(r + n) − paid(r)`.
++- Policy from `now` to `starts_at`:
++  - ≥ 7 days → full worth.
++  - ≥ 24 h and < 7 days → per item `round_half_up(worth, 2)`.
++  - < 24 h (including started) → 409.
++- Store per-item `refunded_quantity += n` and `refunded_cents += amount`. Order → `refunded` when every item has `refunded_quantity == quantity`.
++- Returns `{"amount_cents": Σ amounts now, "order": ...}`.
++
++### 6.7 Cancel event
++Locked. Organiser only (403). 409 if already cancelled or `now >= starts_at`.
++- Persist expiries first.
++- Held (non-expired) orders → `cancelled`.
++- Paid orders → refund every unrefunded ticket at full worth (`paid(quantity) − paid(refunded)` per item), set item refunded fields, order → `refunded`.
++- `refunded_orders` = number of orders that were `paid` and got an amount now (orders with nothing left to refund are not counted). `refunded_cents` = Σ amounts.
++- Event `cancelled = true`.
++
++### 6.8 Changing events
++- PATCH event: organiser only; cancelled → 409. Merged values must satisfy the create rules (422). `capacity` < taken at `now` → 409.
++- PATCH ticket type: organiser only; cancelled → 409; merged values satisfy price ≥ 0 / quantity ≥ 1 (422); `quantity` < taken for the type → 409. Price change does not touch existing orders.
++- Create code: organiser only; cancelled → 409.
++
++### 6.9 Sales
++- `held` per type = Σ quantity of items in non-expired held orders.
++- `sold` per type = Σ (quantity − refunded_quantity) over items of `paid` orders.
++- `refunded` per type = Σ refunded_quantity over all items of the event.
++- `revenue_cents` = Σ total_cents over orders with status `paid` or `refunded` − Σ refunded_cents.
++
++### 6.10 Read model
++- Effective status: stored `held` with `expires_at <= now` → `expired`.
++- Events list: order by `starts_at` asc, `lower(name)` asc, `id` asc.
++- Orders list: `created_at` desc, `id` desc.
++
++---
++
++## 7. Concurrency
++
++**Mechanism:** every write transaction on an event starts with
++`UPDATE events SET version = version + 1 WHERE id = :id` (0 rows → 404). This takes the row write lock on PostgreSQL until commit, and the database write lock on SQLite. All checks and writes for that event then run after the lock is held, so reads inside the transaction see the latest committed state.
++
++- Applies to: create order, pay, cancel order, refund, cancel event, PATCH event, PATCH ticket type, create code.
++- Reads (GET) are not locked; they compute from committed data.
++- **Why the lock must be the first statement:** on SQLite, if a transaction reads first and writes later, a concurrent writer can make the later write fail with "database is locked" rather than wait. Taking the lock first avoids that.
++- Test: several threads order the last ticket at once → exactly one 201, the rest 409.
++
++**Risk to verify:** SQLAlchemy's pysqlite/aiosqlite transaction handling must issue the UPDATE as the first write without an earlier BEGIN-related read. If the test shows "database is locked" errors, the fallback is a `BEGIN IMMEDIATE` event hook for SQLite only.
++
++---
++
++## 8. Migration
++
++- New revision `alembic/versions/0002_create_ticketing_tables.py`, `down_revision = "0001"`.
++- Written by hand from the models; autogenerate output (if used) is reviewed before it is kept.
++- Must produce the same schema as `Base.metadata.create_all` on SQLite. Both paths will be tested.
++- `alembic/env.py` will import the new models so autogenerate sees them.
++- `downgrade()` drops the new tables in reverse dependency order.
++
++---
++
++## 9. Architecture and File Locations
++
++Request flow: Router → Dependency → Service → Repository → Database.
++
++```
++src/
++├── models/event.py                 # Event, TicketType, DiscountCode, discount_code_ticket_types
++├── models/order.py                 # Order, OrderItem
++├── models/__init__.py              # import new models for metadata
++├── schemas/event.py                # EventCreate/Update, TicketType*, DiscountCode*, EventResponse, SalesResponse, CancelEventResponse
++├── schemas/order.py                # OrderCreate, RefundRequest, OrderResponse, RefundResponse
++├── repositories/event_repository.py   # events, ticket types, codes, lock statement, sales aggregates
++├── repositories/order_repository.py   # orders/items, taken counts, code use counts, expiry sweep
++├── services/money.py               # pure: round_half_up, paid_for_first, refund fraction (unit-testable)
++├── services/event_service.py       # events, ticket types, codes, cancel event, sales
++├── services/order_service.py       # create order, pay, cancel, refund, lookups
++├── api/dependencies.py             # get_request_now (required `now` query, AwareDatetime → UTC)
++├── api/v1/endpoints/events.py      # HTTP only
++├── api/v1/endpoints/orders.py      # HTTP only
++├── api/v1/router.py                # include the two new routers
++├── core/exceptions.py              # TicketingError base (status_code) + subclasses; one handler registered in main.py
++└── main.py                         # register the new exception handler (existing handlers unchanged)
++alembic/versions/0002_create_ticketing_tables.py
++tests/
++├── unit/test_money.py              # rounding, paid_for_first, refund fractions, 422 cross-field rules
++├── integration/test_ticketing_migration.py   # upgrade head vs create_all schema parity on SQLite
++└── bdd/
++    ├── features/event-ticketing.feature
++    └── test_event_ticketing_bdd.py
++```
++
++Routers contain no business logic; services call repositories only; repositories are the only code that runs queries; models hold no logic.
++
++**Existing code:** no changes to existing endpoints, schemas or auth. `main.py` gets one additional handler registration. `alembic/env.py` and `models/__init__.py` get new imports. `tests/bdd/conftest.py` cleanup extended to the new tables (currently it only deletes `users`, which would break once events reference users).
++
++---
++
++## 10. Security and Compliance
++
++- **Auth:** every endpoint depends on `get_current_user`. Missing or invalid token → 401. The current FastAPI version (0.133.1) returns 401 for a missing `HTTPBearer` header; a test will confirm it rather than assume it.
++- **Authorization in the service layer:** the organiser is the event's `organizer_id`; the buyer is the order's `user_id`. Both come from the token, never from the body.
++- **Logging:** no tokens, passwords, or buyer personal data are logged.
++- **No secrets** in code. Settings are not changed.
++- **Compliance behaviours** (refund policy, sales window, expiry) each have a Gherkin scenario before implementation.
++
++---
++
++## 11. Test Plan
++
++- **Gherkin (BDD)** — `tests/bdd/features/event-ticketing.feature`, one step module, synchronous steps, `sync_client`, all `now` values passed explicitly. Every scenario must pass; no scenario is rewritten to match broken code.
++- **Unit** — rounding, paid-for-first-k, refund policy boundaries (exactly 7 days, exactly 24 h, 6 days 23 h), Pydantic cross-field validation, strip-then-length for names/codes.
++- **Integration** — `alembic upgrade head` on SQLite and `create_all` produce matching tables/columns/constraints.
++- **Concurrency** — threaded last-ticket test (file-backed SQLite, bounded retries not allowed: one attempt must produce the correct result).
++- Coverage target per the testing skill: ≥ 80% for the service layer.
++
++---
++
++## 12. Out of Scope
++
++- Payment processing (pay marks the order paid; no money moves).
++- Email or notifications.
++- Pagination (pending C1).
++- Editing or deleting discount codes after creation.
++- Organiser transfer, multiple organisers.
++- Ticket-level identities (tickets are counts per type).
+diff --git a/src/api/dependencies.py b/src/api/dependencies.py
+index 278eb61..14f2cdd 100644
+--- a/src/api/dependencies.py
++++ b/src/api/dependencies.py
+@@ -1,8 +1,10 @@
+ import uuid
++from datetime import datetime, timezone
+ 
+-from fastapi import Depends, HTTPException, status
++from fastapi import Depends, HTTPException, Query, status
+ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+ from jose import JWTError
++from pydantic import AwareDatetime
+ from sqlalchemy.ext.asyncio import AsyncSession
+ 
+ from src.core.security import decode_access_token
+@@ -32,3 +34,8 @@ async def get_current_user(
+             detail="Authentication required",
+         )
+     return user
++
++
++def get_request_now(now: AwareDatetime = Query(...)) -> datetime:
++    """The time at which this request is made, from the required `now` query value."""
++    return now.astimezone(timezone.utc)
+diff --git a/src/api/v1/endpoints/events.py b/src/api/v1/endpoints/events.py
+new file mode 100644
+index 0000000..8fb9e90
+--- /dev/null
++++ b/src/api/v1/endpoints/events.py
+@@ -0,0 +1,138 @@
++import uuid
++from datetime import datetime
++
++from fastapi import APIRouter, Depends, status
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.api.dependencies import get_current_user, get_request_now
++from src.api.v1.mappers import (
++    cancel_response,
++    code_response,
++    event_response,
++    sales_response,
++)
++from src.core.exceptions import NotFoundError
++from src.db.session import get_db
++from src.models.user import User
++from src.schemas.event import (
++    CancelEventResponse,
++    DiscountCodeCreate,
++    DiscountCodeResponse,
++    EventCreate,
++    EventResponse,
++    EventUpdate,
++    SalesResponse,
++    TicketTypeUpdate,
++)
++from src.services.event_service import EventService
++
++router = APIRouter(prefix="/events", tags=["events"])
++
++
++def _parse_id(value: str) -> uuid.UUID:
++    """A malformed id matches no row, so it is treated as unknown (404)."""
++    try:
++        return uuid.UUID(value)
++    except ValueError:
++        raise NotFoundError("Not found") from None
++
++
++@router.post("", response_model=EventResponse, status_code=status.HTTP_201_CREATED)
++async def create_event(
++    body: EventCreate,
++    now: datetime = Depends(get_request_now),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> EventResponse:
++    view = await EventService(session).create_event(user.id, body, now)
++    return event_response(view)
++
++
++@router.get("", response_model=list[EventResponse])
++async def list_events(
++    now: datetime = Depends(get_request_now),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> list[EventResponse]:
++    views = await EventService(session).list_events(now)
++    return [event_response(view) for view in views]
++
++
++@router.get("/{event_id}", response_model=EventResponse)
++async def get_event(
++    event_id: str,
++    now: datetime = Depends(get_request_now),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> EventResponse:
++    view = await EventService(session).get_event(_parse_id(event_id), now)
++    return event_response(view)
++
++
++@router.patch("/{event_id}", response_model=EventResponse)
++async def update_event(
++    event_id: str,
++    body: EventUpdate,
++    now: datetime = Depends(get_request_now),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> EventResponse:
++    view = await EventService(session).update_event(
++        _parse_id(event_id), user.id, body, now
++    )
++    return event_response(view)
++
++
++@router.patch("/{event_id}/ticket-types/{ticket_type_id}", response_model=EventResponse)
++async def update_ticket_type(
++    event_id: str,
++    ticket_type_id: str,
++    body: TicketTypeUpdate,
++    now: datetime = Depends(get_request_now),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> EventResponse:
++    view = await EventService(session).update_ticket_type(
++        _parse_id(event_id), _parse_id(ticket_type_id), user.id, body, now
++    )
++    return event_response(view)
++
++
++@router.post("/{event_id}/cancel", response_model=CancelEventResponse)
++async def cancel_event(
++    event_id: str,
++    now: datetime = Depends(get_request_now),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> CancelEventResponse:
++    result = await EventService(session).cancel_event(_parse_id(event_id), user.id, now)
++    return cancel_response(result)
++
++
++@router.post(
++    "/{event_id}/codes",
++    response_model=DiscountCodeResponse,
++    status_code=status.HTTP_201_CREATED,
++)
++async def create_code(
++    event_id: str,
++    body: DiscountCodeCreate,
++    now: datetime = Depends(get_request_now),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> DiscountCodeResponse:
++    view = await EventService(session).create_code(
++        _parse_id(event_id), user.id, body, now
++    )
++    return code_response(view)
++
++
++@router.get("/{event_id}/sales", response_model=SalesResponse)
++async def get_sales(
++    event_id: str,
++    now: datetime = Depends(get_request_now),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> SalesResponse:
++    view = await EventService(session).sales(_parse_id(event_id), user.id, now)
++    return sales_response(view)
+diff --git a/src/api/v1/endpoints/orders.py b/src/api/v1/endpoints/orders.py
+new file mode 100644
+index 0000000..44b88ce
+--- /dev/null
++++ b/src/api/v1/endpoints/orders.py
+@@ -0,0 +1,110 @@
++import uuid
++from datetime import datetime
++
++from fastapi import APIRouter, Depends, Query, status
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.api.dependencies import get_current_user, get_request_now
++from src.api.v1.mappers import order_response, refund_response
++from src.core.exceptions import NotFoundError
++from src.db.session import get_db
++from src.models.user import User
++from src.schemas.order import (
++    OrderCreate,
++    OrderResponse,
++    OrderStatus,
++    RefundRequest,
++    RefundResponse,
++)
++from src.services.order_service import OrderService
++
++# Orders of one event: POST /api/v1/events/{event_id}/orders
++event_orders_router = APIRouter(prefix="/events", tags=["orders"])
++
++# Orders by id, and a buyer's own list: /api/v1/orders
++orders_router = APIRouter(prefix="/orders", tags=["orders"])
++
++
++def _parse_id(value: str) -> uuid.UUID:
++    """A malformed id matches no row, so it is treated as unknown (404)."""
++    try:
++        return uuid.UUID(value)
++    except ValueError:
++        raise NotFoundError("Not found") from None
++
++
++@event_orders_router.post(
++    "/{event_id}/orders",
++    response_model=OrderResponse,
++    status_code=status.HTTP_201_CREATED,
++)
++async def create_order(
++    event_id: str,
++    body: OrderCreate,
++    now: datetime = Depends(get_request_now),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> OrderResponse:
++    view = await OrderService(session).create_order(
++        _parse_id(event_id), user.id, body, now
++    )
++    return order_response(view)
++
++
++@orders_router.get("", response_model=list[OrderResponse])
++async def list_orders(
++    now: datetime = Depends(get_request_now),
++    event_id: uuid.UUID | None = Query(default=None),
++    status_filter: OrderStatus | None = Query(default=None, alias="status"),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> list[OrderResponse]:
++    views = await OrderService(session).list_orders(
++        user.id, now, event_id, status_filter.value if status_filter else None
++    )
++    return [order_response(view) for view in views]
++
++
++@orders_router.get("/{order_id}", response_model=OrderResponse)
++async def get_order(
++    order_id: str,
++    now: datetime = Depends(get_request_now),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> OrderResponse:
++    view = await OrderService(session).get_order(_parse_id(order_id), user.id, now)
++    return order_response(view)
++
++
++@orders_router.post("/{order_id}/pay", response_model=OrderResponse)
++async def pay_order(
++    order_id: str,
++    now: datetime = Depends(get_request_now),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> OrderResponse:
++    view = await OrderService(session).pay(_parse_id(order_id), user.id, now)
++    return order_response(view)
++
++
++@orders_router.post("/{order_id}/cancel", response_model=OrderResponse)
++async def cancel_order(
++    order_id: str,
++    now: datetime = Depends(get_request_now),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> OrderResponse:
++    view = await OrderService(session).cancel(_parse_id(order_id), user.id, now)
++    return order_response(view)
++
++
++@orders_router.post("/{order_id}/refund", response_model=RefundResponse)
++async def refund_order(
++    order_id: str,
++    body: RefundRequest | None = None,
++    now: datetime = Depends(get_request_now),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> RefundResponse:
++    result = await OrderService(session).refund(_parse_id(order_id), user.id, body, now)
++    return refund_response(result)
+diff --git a/src/api/v1/mappers.py b/src/api/v1/mappers.py
+new file mode 100644
+index 0000000..2ac6c2c
+--- /dev/null
++++ b/src/api/v1/mappers.py
+@@ -0,0 +1,111 @@
++"""Turn service views into response schemas. Date-times leave as UTC."""
++
++from src.core.clock import as_utc
++from src.schemas.event import (
++    CancelEventResponse,
++    DiscountCodeResponse,
++    EventResponse,
++    SalesResponse,
++    SalesTicketTypeResponse,
++    TicketTypeResponse,
++)
++from src.schemas.order import (
++    OrderItemResponse,
++    OrderResponse,
++    OrderStatus,
++    RefundResponse,
++)
++from src.services.event_service import CancelResult, CodeView, EventView, SalesView
++from src.services.order_service import OrderView, RefundResult
++
++
++def event_response(view: EventView) -> EventResponse:
++    event = view.event
++    return EventResponse(
++        id=event.id,
++        organizer_id=event.organizer_id,
++        name=event.name,
++        starts_at=as_utc(event.starts_at),
++        sales_start=as_utc(event.sales_start),
++        sales_end=as_utc(event.sales_end),
++        capacity=event.capacity,
++        max_per_user=event.max_per_user,
++        hold_minutes=event.hold_minutes,
++        cancelled=event.cancelled,
++        ticket_types=[
++            TicketTypeResponse(
++                id=ticket.id,
++                name=ticket.name,
++                price_cents=ticket.price_cents,
++                quantity=ticket.quantity,
++                available=view.available[ticket.id],
++            )
++            for ticket in view.ticket_types
++        ],
++    )
++
++
++def code_response(view: CodeView) -> DiscountCodeResponse:
++    return DiscountCodeResponse(
++        id=view.code.id,
++        event_id=view.code.event_id,
++        code=view.code.code,
++        percent=view.code.percent,
++        max_uses=view.code.max_uses,
++        ticket_type_ids=view.ticket_type_ids or None,
++    )
++
++
++def cancel_response(result: CancelResult) -> CancelEventResponse:
++    return CancelEventResponse(
++        refunded_orders=result.refunded_orders, refunded_cents=result.refunded_cents
++    )
++
++
++def sales_response(view: SalesView) -> SalesResponse:
++    return SalesResponse(
++        ticket_types=[
++            SalesTicketTypeResponse(
++                ticket_type_id=line.ticket_type_id,
++                name=line.name,
++                held=line.held,
++                sold=line.sold,
++                refunded=line.refunded,
++            )
++            for line in view.lines
++        ],
++        revenue_cents=view.revenue_cents,
++    )
++
++
++def order_response(view: OrderView) -> OrderResponse:
++    order = view.order
++    return OrderResponse(
++        id=order.id,
++        event_id=order.event_id,
++        user_id=order.user_id,
++        created_at=as_utc(order.created_at),
++        expires_at=as_utc(order.expires_at),
++        code=view.code,
++        status=OrderStatus(view.status),
++        items=[
++            OrderItemResponse(
++                ticket_type_id=item.ticket_type_id,
++                quantity=item.quantity,
++                unit_price_cents=item.unit_price_cents,
++                discount_cents=item.discount_cents,
++                total_cents=item.total_cents,
++                refunded_quantity=item.refunded_quantity,
++            )
++            for item in view.items
++        ],
++        discount_cents=sum(item.discount_cents for item in view.items),
++        total_cents=sum(item.total_cents for item in view.items),
++        refunded_cents=sum(item.refunded_cents for item in view.items),
++    )
++
++
++def refund_response(result: RefundResult) -> RefundResponse:
++    return RefundResponse(
++        amount_cents=result.amount_cents, order=order_response(result.view)
++    )
+diff --git a/src/api/v1/router.py b/src/api/v1/router.py
+index 023df5c..2ec31e6 100644
+--- a/src/api/v1/router.py
++++ b/src/api/v1/router.py
+@@ -1,6 +1,11 @@
+ from fastapi import APIRouter
+ 
+ from src.api.v1.endpoints.auth import router as auth_router
++from src.api.v1.endpoints.events import router as events_router
++from src.api.v1.endpoints.orders import event_orders_router, orders_router
+ 
+ v1_router = APIRouter(prefix="/api/v1")
+ v1_router.include_router(auth_router)
++v1_router.include_router(events_router)
++v1_router.include_router(event_orders_router)
++v1_router.include_router(orders_router)
+diff --git a/src/core/clock.py b/src/core/clock.py
+new file mode 100644
+index 0000000..41ae00d
+--- /dev/null
++++ b/src/core/clock.py
+@@ -0,0 +1,14 @@
++"""UTC helpers. Every date-time the ticketing code compares or stores is UTC."""
++
++from datetime import datetime, timezone
++
++
++def as_utc(value: datetime) -> datetime:
++    """Return an aware UTC datetime.
++
++    SQLite returns naive values for timezone-aware columns; those were stored
++    as UTC, so a naive value is read as UTC.
++    """
++    if value.tzinfo is None:
++        return value.replace(tzinfo=timezone.utc)
++    return value.astimezone(timezone.utc)
+diff --git a/src/core/exceptions.py b/src/core/exceptions.py
+index 2091bac..89e07fa 100644
+--- a/src/core/exceptions.py
++++ b/src/core/exceptions.py
+@@ -43,3 +43,37 @@ async def inactive_account_handler(
+         status_code=403,
+         content={"detail": "Account is not active"},
+     )
++
++
++class TicketingError(Exception):
++    """Base for ticketing rule failures. Subclasses set the HTTP status."""
++
++    status_code: int = 409
++
++    def __init__(self, detail: str) -> None:
++        self.detail = detail
++        super().__init__(detail)
++
++
++class NotFoundError(TicketingError):
++    status_code = 404
++
++
++class ForbiddenError(TicketingError):
++    status_code = 403
++
++
++class ConflictError(TicketingError):
++    status_code = 409
++
++
++class InvalidError(TicketingError):
++    """A rule on stored or referenced data that a schema cannot check (422)."""
++
++    status_code = 422
++
++
++async def ticketing_error_handler(
++    request: Request, exc: TicketingError
++) -> JSONResponse:
++    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+diff --git a/src/main.py b/src/main.py
+index a0f8d75..ac42480 100644
+--- a/src/main.py
++++ b/src/main.py
+@@ -1,5 +1,5 @@
+-from contextlib import asynccontextmanager
+ from collections.abc import AsyncGenerator
++from contextlib import asynccontextmanager
+ 
+ from fastapi import FastAPI
+ from fastapi.middleware.cors import CORSMiddleware
+@@ -10,9 +10,11 @@ from src.core.exceptions import (
+     EmailAlreadyRegisteredError,
+     InactiveAccountError,
+     InvalidCredentialsError,
++    TicketingError,
+     email_already_registered_handler,
+     inactive_account_handler,
+     invalid_credentials_handler,
++    ticketing_error_handler,
+ )
+ 
+ 
+@@ -36,5 +38,6 @@ app.add_middleware(
+ app.add_exception_handler(EmailAlreadyRegisteredError, email_already_registered_handler)  # type: ignore[arg-type]
+ app.add_exception_handler(InvalidCredentialsError, invalid_credentials_handler)  # type: ignore[arg-type]
+ app.add_exception_handler(InactiveAccountError, inactive_account_handler)  # type: ignore[arg-type]
++app.add_exception_handler(TicketingError, ticketing_error_handler)  # type: ignore[arg-type]
+ 
+ app.include_router(v1_router)
+diff --git a/src/models/__init__.py b/src/models/__init__.py
+index e69de29..e57b1cd 100644
+--- a/src/models/__init__.py
++++ b/src/models/__init__.py
+@@ -0,0 +1,5 @@
++from src.models import (  # noqa: F401 — register all models with metadata
++    event,
++    order,
++    user,
++)
+diff --git a/src/models/event.py b/src/models/event.py
+new file mode 100644
+index 0000000..92f0e9e
+--- /dev/null
++++ b/src/models/event.py
+@@ -0,0 +1,101 @@
++import uuid
++from datetime import datetime
++
++from sqlalchemy import (
++    Boolean,
++    CheckConstraint,
++    Column,
++    DateTime,
++    ForeignKey,
++    Integer,
++    String,
++    Table,
++    UniqueConstraint,
++    Uuid,
++    false,
++)
++from sqlalchemy.orm import Mapped, mapped_column
++
++from src.db.base import Base
++
++
++class Event(Base):
++    __tablename__ = "events"
++    __table_args__ = (
++        CheckConstraint("capacity >= 1", name="ck_events_capacity"),
++        CheckConstraint("max_per_user >= 1", name="ck_events_max_per_user"),
++        CheckConstraint("hold_minutes BETWEEN 1 AND 60", name="ck_events_hold_minutes"),
++    )
++
++    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
++    organizer_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("users.id"), nullable=False, index=True
++    )
++    name: Mapped[str] = mapped_column(String(100), nullable=False)
++    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
++    sales_start: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True), nullable=False
++    )
++    sales_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
++    capacity: Mapped[int] = mapped_column(Integer, nullable=False)
++    max_per_user: Mapped[int] = mapped_column(Integer, nullable=False)
++    hold_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
++    cancelled: Mapped[bool] = mapped_column(
++        Boolean, nullable=False, default=False, server_default=false()
++    )
++    # Bumped by every write to the event; the row lock that serialises writes.
++    version: Mapped[int] = mapped_column(
++        Integer, nullable=False, default=0, server_default="0"
++    )
++    created_at: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True), nullable=False
++    )
++
++
++class TicketType(Base):
++    __tablename__ = "ticket_types"
++    __table_args__ = (
++        UniqueConstraint("event_id", "name_key", name="uq_ticket_types_event_name"),
++        CheckConstraint("price_cents >= 0", name="ck_ticket_types_price"),
++        CheckConstraint("quantity >= 1", name="ck_ticket_types_quantity"),
++    )
++
++    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
++    event_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("events.id"), nullable=False, index=True
++    )
++    position: Mapped[int] = mapped_column(Integer, nullable=False)
++    name: Mapped[str] = mapped_column(String(50), nullable=False)
++    name_key: Mapped[str] = mapped_column(String(50), nullable=False)
++    price_cents: Mapped[int] = mapped_column(Integer, nullable=False)
++    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
++
++
++class DiscountCode(Base):
++    __tablename__ = "discount_codes"
++    __table_args__ = (
++        UniqueConstraint("event_id", "code_key", name="uq_discount_codes_event_code"),
++        CheckConstraint("percent BETWEEN 1 AND 100", name="ck_discount_codes_percent"),
++        CheckConstraint("max_uses >= 1", name="ck_discount_codes_max_uses"),
++    )
++
++    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
++    event_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("events.id"), nullable=False
++    )
++    code: Mapped[str] = mapped_column(String(30), nullable=False)
++    code_key: Mapped[str] = mapped_column(String(30), nullable=False)
++    percent: Mapped[int] = mapped_column(Integer, nullable=False)
++    max_uses: Mapped[int] = mapped_column(Integer, nullable=False)
++    created_at: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True), nullable=False
++    )
++
++
++# A code with no rows here applies to every ticket type of the event.
++discount_code_ticket_types = Table(
++    "discount_code_ticket_types",
++    Base.metadata,
++    Column("discount_code_id", Uuid, ForeignKey("discount_codes.id"), primary_key=True),
++    Column("ticket_type_id", Uuid, ForeignKey("ticket_types.id"), primary_key=True),
++)
+diff --git a/src/models/order.py b/src/models/order.py
+new file mode 100644
+index 0000000..16c0489
+--- /dev/null
++++ b/src/models/order.py
+@@ -0,0 +1,74 @@
++import uuid
++from datetime import datetime
++
++from sqlalchemy import (
++    CheckConstraint,
++    DateTime,
++    ForeignKey,
++    Index,
++    Integer,
++    String,
++    Uuid,
++)
++from sqlalchemy.orm import Mapped, mapped_column
++
++from src.db.base import Base
++
++
++class Order(Base):
++    __tablename__ = "orders"
++    __table_args__ = (
++        CheckConstraint(
++            "status IN ('held', 'paid', 'expired', 'cancelled', 'refunded')",
++            name="ck_orders_status",
++        ),
++        Index("ix_orders_event_user_status", "event_id", "user_id", "status"),
++    )
++
++    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
++    event_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("events.id"), nullable=False, index=True
++    )
++    user_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("users.id"), nullable=False, index=True
++    )
++    discount_code_id: Mapped[uuid.UUID | None] = mapped_column(
++        Uuid, ForeignKey("discount_codes.id"), nullable=True
++    )
++    status: Mapped[str] = mapped_column(String(20), nullable=False)
++    created_at: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True), nullable=False
++    )
++    expires_at: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True), nullable=False
++    )
++
++
++class OrderItem(Base):
++    __tablename__ = "order_items"
++    __table_args__ = (
++        CheckConstraint("quantity >= 1", name="ck_order_items_quantity"),
++        CheckConstraint(
++            "refunded_quantity BETWEEN 0 AND quantity",
++            name="ck_order_items_refunded_quantity",
++        ),
++    )
++
++    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
++    order_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("orders.id"), nullable=False, index=True
++    )
++    position: Mapped[int] = mapped_column(Integer, nullable=False)
++    ticket_type_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("ticket_types.id"), nullable=False
++    )
++    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
++    unit_price_cents: Mapped[int] = mapped_column(Integer, nullable=False)
++    discount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
++    total_cents: Mapped[int] = mapped_column(Integer, nullable=False)
++    refunded_quantity: Mapped[int] = mapped_column(
++        Integer, nullable=False, default=0, server_default="0"
++    )
++    refunded_cents: Mapped[int] = mapped_column(
++        Integer, nullable=False, default=0, server_default="0"
++    )
+diff --git a/src/repositories/event_repository.py b/src/repositories/event_repository.py
+new file mode 100644
+index 0000000..be2ec86
+--- /dev/null
++++ b/src/repositories/event_repository.py
+@@ -0,0 +1,109 @@
++import uuid
++from collections.abc import Sequence
++from typing import Any, cast
++
++from sqlalchemy import func, insert, select, update
++from sqlalchemy.engine import CursorResult
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.models.event import (
++    DiscountCode,
++    Event,
++    TicketType,
++    discount_code_ticket_types,
++)
++
++
++class EventRepository:
++    def __init__(self, session: AsyncSession) -> None:
++        self._session = session
++
++    async def lock(self, event_id: uuid.UUID) -> bool:
++        """Take the write lock of an event by bumping its version.
++
++        Returns False if there is no such event.
++
++        Must be the first statement of any write transaction on the event.
++        """
++        result = await self._session.execute(
++            update(Event).where(Event.id == event_id).values(version=Event.version + 1)
++        )
++        return cast(CursorResult[Any], result).rowcount == 1
++
++    async def get(self, event_id: uuid.UUID) -> Event | None:
++        result = await self._session.execute(
++            select(Event)
++            .where(Event.id == event_id)
++            .execution_options(populate_existing=True)
++        )
++        return result.scalar_one_or_none()
++
++    async def list_all(self) -> list[Event]:
++        result = await self._session.execute(
++            select(Event).order_by(Event.starts_at, func.lower(Event.name), Event.id)
++        )
++        return list(result.scalars().all())
++
++    async def get_ticket_types(self, event_id: uuid.UUID) -> list[TicketType]:
++        result = await self._session.execute(
++            select(TicketType)
++            .where(TicketType.event_id == event_id)
++            .order_by(TicketType.position)
++            .execution_options(populate_existing=True)
++        )
++        return list(result.scalars().all())
++
++    async def get_ticket_type(
++        self, event_id: uuid.UUID, ticket_type_id: uuid.UUID
++    ) -> TicketType | None:
++        result = await self._session.execute(
++            select(TicketType)
++            .where(TicketType.event_id == event_id, TicketType.id == ticket_type_id)
++            .execution_options(populate_existing=True)
++        )
++        return result.scalar_one_or_none()
++
++    async def get_code(self, code_id: uuid.UUID) -> DiscountCode | None:
++        result = await self._session.execute(
++            select(DiscountCode).where(DiscountCode.id == code_id)
++        )
++        return result.scalar_one_or_none()
++
++    async def get_code_by_key(
++        self, event_id: uuid.UUID, code_key: str
++    ) -> DiscountCode | None:
++        result = await self._session.execute(
++            select(DiscountCode)
++            .where(DiscountCode.event_id == event_id, DiscountCode.code_key == code_key)
++            .execution_options(populate_existing=True)
++        )
++        return result.scalar_one_or_none()
++
++    async def code_ticket_type_ids(self, code_id: uuid.UUID) -> list[uuid.UUID]:
++        result = await self._session.execute(
++            select(discount_code_ticket_types.c.ticket_type_id).where(
++                discount_code_ticket_types.c.discount_code_id == code_id
++            )
++        )
++        return list(result.scalars().all())
++
++    def add_event(self, event: Event, ticket_types: Sequence[TicketType]) -> None:
++        self._session.add(event)
++        self._session.add_all(ticket_types)
++
++    async def add_code(
++        self, code: DiscountCode, ticket_type_ids: Sequence[uuid.UUID]
++    ) -> None:
++        self._session.add(code)
++        await self._session.flush()
++        if ticket_type_ids:
++            await self._session.execute(
++                insert(discount_code_ticket_types),
++                [
++                    {"discount_code_id": code.id, "ticket_type_id": type_id}
++                    for type_id in ticket_type_ids
++                ],
++            )
++
++    async def commit(self) -> None:
++        await self._session.commit()
+diff --git a/src/repositories/order_repository.py b/src/repositories/order_repository.py
+new file mode 100644
+index 0000000..7e4c5a7
+--- /dev/null
++++ b/src/repositories/order_repository.py
+@@ -0,0 +1,73 @@
++import uuid
++from collections import defaultdict
++from collections.abc import Sequence
++
++from sqlalchemy import select
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.models.order import Order, OrderItem
++
++OrderPair = tuple[Order, list[OrderItem]]
++
++
++class OrderRepository:
++    def __init__(self, session: AsyncSession) -> None:
++        self._session = session
++
++    async def event_id_of(self, order_id: uuid.UUID) -> uuid.UUID | None:
++        result = await self._session.execute(
++            select(Order.event_id).where(Order.id == order_id)
++        )
++        return result.scalar_one_or_none()
++
++    async def get_with_items(self, order_id: uuid.UUID) -> OrderPair | None:
++        result = await self._session.execute(
++            select(Order)
++            .where(Order.id == order_id)
++            .execution_options(populate_existing=True)
++        )
++        order = result.scalar_one_or_none()
++        if order is None:
++            return None
++        return (await self._attach_items([order]))[0]
++
++    async def list_event_orders(self, event_id: uuid.UUID) -> list[OrderPair]:
++        result = await self._session.execute(
++            select(Order)
++            .where(Order.event_id == event_id)
++            .order_by(Order.created_at, Order.id)
++            .execution_options(populate_existing=True)
++        )
++        return await self._attach_items(list(result.scalars().all()))
++
++    async def list_user_orders(
++        self, user_id: uuid.UUID, event_id: uuid.UUID | None
++    ) -> list[OrderPair]:
++        statement = select(Order).where(Order.user_id == user_id)
++        if event_id is not None:
++            statement = statement.where(Order.event_id == event_id)
++        result = await self._session.execute(
++            statement.execution_options(populate_existing=True)
++        )
++        return await self._attach_items(list(result.scalars().all()))
++
++    async def _attach_items(self, orders: Sequence[Order]) -> list[OrderPair]:
++        if not orders:
++            return []
++        result = await self._session.execute(
++            select(OrderItem)
++            .where(OrderItem.order_id.in_([order.id for order in orders]))
++            .order_by(OrderItem.position)
++            .execution_options(populate_existing=True)
++        )
++        grouped: dict[uuid.UUID, list[OrderItem]] = defaultdict(list)
++        for item in result.scalars():
++            grouped[item.order_id].append(item)
++        return [(order, grouped.get(order.id, [])) for order in orders]
++
++    def add(self, order: Order, items: Sequence[OrderItem]) -> None:
++        self._session.add(order)
++        self._session.add_all(items)
++
++    async def commit(self) -> None:
++        await self._session.commit()
+diff --git a/src/schemas/event.py b/src/schemas/event.py
+new file mode 100644
+index 0000000..04f10f1
+--- /dev/null
++++ b/src/schemas/event.py
+@@ -0,0 +1,136 @@
++import uuid
++from datetime import datetime
++from typing import Annotated, Self
++
++from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, model_validator
++
++EventName = Annotated[
++    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)
++]
++TypeName = Annotated[
++    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)
++]
++CodeText = Annotated[
++    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)
++]
++
++
++class TicketTypeCreate(BaseModel):
++    name: TypeName
++    price_cents: int = Field(ge=0)
++    quantity: int = Field(ge=1)
++
++
++class EventCreate(BaseModel):
++    name: EventName
++    starts_at: AwareDatetime
++    sales_start: AwareDatetime
++    sales_end: AwareDatetime
++    capacity: int = Field(ge=1)
++    max_per_user: int = Field(default=10, ge=1)
++    hold_minutes: int = Field(default=10, ge=1, le=60)
++    ticket_types: list[TicketTypeCreate] = Field(min_length=1)
++
++    @model_validator(mode="after")
++    def check_rules(self) -> Self:
++        if not self.sales_start < self.sales_end:
++            raise ValueError("sales_start must be before sales_end")
++        if not self.sales_end <= self.starts_at:
++            raise ValueError("sales_end must not be after starts_at")
++        keys = [ticket.name.lower() for ticket in self.ticket_types]
++        if len(set(keys)) != len(keys):
++            raise ValueError("ticket type names must be unique ignoring case")
++        return self
++
++
++class EventUpdate(BaseModel):
++    name: EventName | None = None
++    starts_at: AwareDatetime | None = None
++    sales_start: AwareDatetime | None = None
++    sales_end: AwareDatetime | None = None
++    capacity: int | None = Field(default=None, ge=1)
++    max_per_user: int | None = Field(default=None, ge=1)
++    hold_minutes: int | None = Field(default=None, ge=1, le=60)
++
++    @model_validator(mode="after")
++    def reject_nulls(self) -> Self:
++        for field_name in self.model_fields_set:
++            if getattr(self, field_name) is None:
++                raise ValueError(f"{field_name} cannot be null")
++        return self
++
++
++class TicketTypeUpdate(BaseModel):
++    price_cents: int | None = Field(default=None, ge=0)
++    quantity: int | None = Field(default=None, ge=1)
++
++    @model_validator(mode="after")
++    def reject_nulls(self) -> Self:
++        for field_name in self.model_fields_set:
++            if getattr(self, field_name) is None:
++                raise ValueError(f"{field_name} cannot be null")
++        return self
++
++
++class DiscountCodeCreate(BaseModel):
++    code: CodeText
++    percent: int = Field(ge=1, le=100)
++    max_uses: int = Field(ge=1)
++    ticket_type_ids: list[uuid.UUID] | None = Field(default=None, min_length=1)
++
++    @model_validator(mode="after")
++    def check_unique_types(self) -> Self:
++        if self.ticket_type_ids is not None and len(set(self.ticket_type_ids)) != len(
++            self.ticket_type_ids
++        ):
++            raise ValueError("ticket_type_ids must not repeat")
++        return self
++
++
++class TicketTypeResponse(BaseModel):
++    id: uuid.UUID
++    name: str
++    price_cents: int
++    quantity: int
++    available: int
++
++
++class EventResponse(BaseModel):
++    id: uuid.UUID
++    organizer_id: uuid.UUID
++    name: str
++    starts_at: datetime
++    sales_start: datetime
++    sales_end: datetime
++    capacity: int
++    max_per_user: int
++    hold_minutes: int
++    cancelled: bool
++    ticket_types: list[TicketTypeResponse]
++
++
++class DiscountCodeResponse(BaseModel):
++    id: uuid.UUID
++    event_id: uuid.UUID
++    code: str
++    percent: int
++    max_uses: int
++    ticket_type_ids: list[uuid.UUID] | None
++
++
++class CancelEventResponse(BaseModel):
++    refunded_orders: int
++    refunded_cents: int
++
++
++class SalesTicketTypeResponse(BaseModel):
++    ticket_type_id: uuid.UUID
++    name: str
++    held: int
++    sold: int
++    refunded: int
++
++
++class SalesResponse(BaseModel):
++    ticket_types: list[SalesTicketTypeResponse]
++    revenue_cents: int
+diff --git a/src/schemas/order.py b/src/schemas/order.py
+new file mode 100644
+index 0000000..a4ed8e4
+--- /dev/null
++++ b/src/schemas/order.py
+@@ -0,0 +1,77 @@
++import uuid
++from datetime import datetime
++from enum import Enum
++from typing import Annotated, Self
++
++from pydantic import BaseModel, Field, StringConstraints, model_validator
++
++CodeText = Annotated[
++    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)
++]
++
++
++class OrderStatus(str, Enum):
++    held = "held"
++    paid = "paid"
++    expired = "expired"
++    cancelled = "cancelled"
++    refunded = "refunded"
++
++
++class OrderItemRequest(BaseModel):
++    ticket_type_id: uuid.UUID
++    quantity: int = Field(ge=1)
++
++
++def _no_repeated_types(items: list[OrderItemRequest]) -> None:
++    ids = [item.ticket_type_id for item in items]
++    if len(set(ids)) != len(ids):
++        raise ValueError("a ticket type may appear only once")
++
++
++class OrderCreate(BaseModel):
++    items: list[OrderItemRequest] = Field(min_length=1)
++    code: CodeText | None = None
++
++    @model_validator(mode="after")
++    def check_items(self) -> Self:
++        _no_repeated_types(self.items)
++        return self
++
++
++class RefundRequest(BaseModel):
++    items: list[OrderItemRequest] | None = Field(default=None, min_length=1)
++
++    @model_validator(mode="after")
++    def check_items(self) -> Self:
++        if self.items is not None:
++            _no_repeated_types(self.items)
++        return self
++
++
++class OrderItemResponse(BaseModel):
++    ticket_type_id: uuid.UUID
++    quantity: int
++    unit_price_cents: int
++    discount_cents: int
++    total_cents: int
++    refunded_quantity: int
++
++
++class OrderResponse(BaseModel):
++    id: uuid.UUID
++    event_id: uuid.UUID
++    user_id: uuid.UUID
++    created_at: datetime
++    expires_at: datetime
++    code: str | None
++    status: OrderStatus
++    items: list[OrderItemResponse]
++    discount_cents: int
++    total_cents: int
++    refunded_cents: int
++
++
++class RefundResponse(BaseModel):
++    amount_cents: int
++    order: OrderResponse
+diff --git a/src/services/availability.py b/src/services/availability.py
+new file mode 100644
+index 0000000..e79880a
+--- /dev/null
++++ b/src/services/availability.py
+@@ -0,0 +1,40 @@
++"""Pure rules: which orders hold tickets at a given time, and how many are taken."""
++
++import uuid
++from collections import defaultdict
++from collections.abc import Iterable
++from dataclasses import dataclass
++from datetime import datetime
++
++from src.core.clock import as_utc
++from src.models.order import Order
++from src.repositories.order_repository import OrderPair
++
++TAKING_STATUSES = frozenset({"held", "paid"})
++
++
++def effective_status(order: Order, now: datetime) -> str:
++    """Status at `now`: a held order whose hold has run out reads as expired."""
++    if order.status == "held" and as_utc(order.expires_at) <= now:
++        return "expired"
++    return order.status
++
++
++@dataclass(frozen=True)
++class Taken:
++    by_type: dict[uuid.UUID, int]
++    total: int
++
++
++def compute_taken(pairs: Iterable[OrderPair], now: datetime) -> Taken:
++    """Tickets taken at `now`: held (not expired) or paid, minus refunded tickets."""
++    by_type: dict[uuid.UUID, int] = defaultdict(int)
++    total = 0
++    for order, items in pairs:
++        if effective_status(order, now) not in TAKING_STATUSES:
++            continue
++        for item in items:
++            count = item.quantity - item.refunded_quantity
++            by_type[item.ticket_type_id] += count
++            total += count
++    return Taken(by_type=dict(by_type), total=total)
+diff --git a/src/services/event_service.py b/src/services/event_service.py
+new file mode 100644
+index 0000000..9a36cf2
+--- /dev/null
++++ b/src/services/event_service.py
+@@ -0,0 +1,291 @@
++import uuid
++from collections import defaultdict
++from dataclasses import dataclass
++from datetime import datetime
++
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.core.clock import as_utc
++from src.core.exceptions import (
++    ConflictError,
++    ForbiddenError,
++    InvalidError,
++    NotFoundError,
++)
++from src.models.event import DiscountCode, Event, TicketType
++from src.repositories.event_repository import EventRepository
++from src.repositories.order_repository import OrderRepository
++from src.schemas.event import (
++    DiscountCodeCreate,
++    EventCreate,
++    EventUpdate,
++    TicketTypeUpdate,
++)
++from src.services.availability import compute_taken, effective_status
++from src.services.locking import lock_event
++from src.services.money import paid_for_first
++
++
++@dataclass(frozen=True)
++class EventView:
++    event: Event
++    ticket_types: list[TicketType]
++    available: dict[uuid.UUID, int]
++
++
++@dataclass(frozen=True)
++class CodeView:
++    code: DiscountCode
++    ticket_type_ids: list[uuid.UUID]
++
++
++@dataclass(frozen=True)
++class CancelResult:
++    refunded_orders: int
++    refunded_cents: int
++
++
++@dataclass(frozen=True)
++class SalesLine:
++    ticket_type_id: uuid.UUID
++    name: str
++    held: int
++    sold: int
++    refunded: int
++
++
++@dataclass(frozen=True)
++class SalesView:
++    lines: list[SalesLine]
++    revenue_cents: int
++
++
++def _ensure_organizer(event: Event, user_id: uuid.UUID) -> None:
++    if event.organizer_id != user_id:
++        raise ForbiddenError("Only the organiser may do this")
++
++
++class EventService:
++    def __init__(self, session: AsyncSession) -> None:
++        self._events = EventRepository(session)
++        self._orders = OrderRepository(session)
++
++    async def _view(self, event: Event, now: datetime) -> EventView:
++        ticket_types = await self._events.get_ticket_types(event.id)
++        taken = compute_taken(await self._orders.list_event_orders(event.id), now)
++        available = {
++            ticket.id: max(
++                0,
++                min(
++                    ticket.quantity - taken.by_type.get(ticket.id, 0),
++                    event.capacity - taken.total,
++                ),
++            )
++            for ticket in ticket_types
++        }
++        return EventView(event=event, ticket_types=ticket_types, available=available)
++
++    async def create_event(
++        self, organizer_id: uuid.UUID, body: EventCreate, now: datetime
++    ) -> EventView:
++        event = Event(
++            id=uuid.uuid4(),
++            organizer_id=organizer_id,
++            name=body.name,
++            starts_at=as_utc(body.starts_at),
++            sales_start=as_utc(body.sales_start),
++            sales_end=as_utc(body.sales_end),
++            capacity=body.capacity,
++            max_per_user=body.max_per_user,
++            hold_minutes=body.hold_minutes,
++            cancelled=False,
++            version=0,
++            created_at=now,
++        )
++        ticket_types = [
++            TicketType(
++                id=uuid.uuid4(),
++                event_id=event.id,
++                position=position,
++                name=ticket.name,
++                name_key=ticket.name.lower(),
++                price_cents=ticket.price_cents,
++                quantity=ticket.quantity,
++            )
++            for position, ticket in enumerate(body.ticket_types)
++        ]
++        self._events.add_event(event, ticket_types)
++        await self._events.commit()
++        return await self._view(event, now)
++
++    async def get_event(self, event_id: uuid.UUID, now: datetime) -> EventView:
++        event = await self._events.get(event_id)
++        if event is None:
++            raise NotFoundError("Event not found")
++        return await self._view(event, now)
++
++    async def list_events(self, now: datetime) -> list[EventView]:
++        return [await self._view(event, now) for event in await self._events.list_all()]
++
++    async def update_event(
++        self, event_id: uuid.UUID, user_id: uuid.UUID, patch: EventUpdate, now: datetime
++    ) -> EventView:
++        event = await lock_event(self._events, self._orders, event_id, now)
++        _ensure_organizer(event, user_id)
++        if event.cancelled:
++            raise ConflictError("The event is cancelled")
++        changes = patch.model_dump(exclude_unset=True)
++        starts_at = as_utc(changes.get("starts_at", event.starts_at))
++        sales_start = as_utc(changes.get("sales_start", event.sales_start))
++        sales_end = as_utc(changes.get("sales_end", event.sales_end))
++        if not sales_start < sales_end or not sales_end <= starts_at:
++            raise InvalidError(
++                "Sales must open before they close, and close by the start"
++            )
++        capacity = changes.get("capacity", event.capacity)
++        taken = compute_taken(await self._orders.list_event_orders(event.id), now)
++        if capacity < taken.total:
++            raise ConflictError("Capacity cannot be below the tickets already taken")
++        for field_name, value in changes.items():
++            setattr(
++                event,
++                field_name,
++                as_utc(value) if isinstance(value, datetime) else value,
++            )
++        await self._events.commit()
++        return await self._view(event, now)
++
++    async def update_ticket_type(
++        self,
++        event_id: uuid.UUID,
++        ticket_type_id: uuid.UUID,
++        user_id: uuid.UUID,
++        patch: TicketTypeUpdate,
++        now: datetime,
++    ) -> EventView:
++        event = await lock_event(self._events, self._orders, event_id, now)
++        _ensure_organizer(event, user_id)
++        ticket = await self._events.get_ticket_type(event.id, ticket_type_id)
++        if ticket is None:
++            raise NotFoundError("Ticket type not found")
++        if event.cancelled:
++            raise ConflictError("The event is cancelled")
++        changes = patch.model_dump(exclude_unset=True)
++        quantity = changes.get("quantity", ticket.quantity)
++        taken = compute_taken(await self._orders.list_event_orders(event.id), now)
++        if quantity < taken.by_type.get(ticket.id, 0):
++            raise ConflictError(
++                "Quantity cannot be below the tickets of this type already taken"
++            )
++        for field_name, value in changes.items():
++            setattr(ticket, field_name, value)
++        await self._events.commit()
++        return await self._view(event, now)
++
++    async def create_code(
++        self,
++        event_id: uuid.UUID,
++        user_id: uuid.UUID,
++        body: DiscountCodeCreate,
++        now: datetime,
++    ) -> CodeView:
++        event = await lock_event(self._events, self._orders, event_id, now)
++        _ensure_organizer(event, user_id)
++        if event.cancelled:
++            raise ConflictError("The event is cancelled")
++        type_ids = list(body.ticket_type_ids or [])
++        if type_ids:
++            known = {
++                ticket.id for ticket in await self._events.get_ticket_types(event.id)
++            }
++            if any(type_id not in known for type_id in type_ids):
++                raise InvalidError("A ticket type does not belong to this event")
++        code_key = body.code.lower()
++        if await self._events.get_code_by_key(event.id, code_key) is not None:
++            raise ConflictError("This code already exists for the event")
++        code = DiscountCode(
++            id=uuid.uuid4(),
++            event_id=event.id,
++            code=body.code,
++            code_key=code_key,
++            percent=body.percent,
++            max_uses=body.max_uses,
++            created_at=now,
++        )
++        await self._events.add_code(code, type_ids)
++        await self._events.commit()
++        return CodeView(code=code, ticket_type_ids=type_ids)
++
++    async def cancel_event(
++        self, event_id: uuid.UUID, user_id: uuid.UUID, now: datetime
++    ) -> CancelResult:
++        event = await lock_event(self._events, self._orders, event_id, now)
++        _ensure_organizer(event, user_id)
++        if event.cancelled:
++            raise ConflictError("The event is already cancelled")
++        if now >= as_utc(event.starts_at):
++            raise ConflictError("The event has already started")
++        refunded_orders = 0
++        refunded_cents = 0
++        for order, items in await self._orders.list_event_orders(event.id):
++            status = effective_status(order, now)
++            if status == "held":
++                order.status = "cancelled"
++            elif status == "paid":
++                paid_now = 0
++                had_tickets = False
++                for item in items:
++                    remaining = item.quantity - item.refunded_quantity
++                    if remaining <= 0:
++                        continue
++                    had_tickets = True
++                    worth = item.total_cents - paid_for_first(
++                        item.total_cents, item.quantity, item.refunded_quantity
++                    )
++                    item.refunded_quantity = item.quantity
++                    item.refunded_cents += worth
++                    paid_now += worth
++                if had_tickets:
++                    refunded_orders += 1
++                refunded_cents += paid_now
++                order.status = "refunded"
++        event.cancelled = True
++        await self._events.commit()
++        return CancelResult(
++            refunded_orders=refunded_orders, refunded_cents=refunded_cents
++        )
++
++    async def sales(
++        self, event_id: uuid.UUID, user_id: uuid.UUID, now: datetime
++    ) -> SalesView:
++        event = await self._events.get(event_id)
++        if event is None:
++            raise NotFoundError("Event not found")
++        _ensure_organizer(event, user_id)
++        ticket_types = await self._events.get_ticket_types(event.id)
++        held: dict[uuid.UUID, int] = defaultdict(int)
++        sold: dict[uuid.UUID, int] = defaultdict(int)
++        refunded: dict[uuid.UUID, int] = defaultdict(int)
++        revenue = 0
++        for order, items in await self._orders.list_event_orders(event.id):
++            status = effective_status(order, now)
++            for item in items:
++                refunded[item.ticket_type_id] += item.refunded_quantity
++                if status == "held":
++                    held[item.ticket_type_id] += item.quantity
++                if status == "paid":
++                    sold[item.ticket_type_id] += item.quantity - item.refunded_quantity
++                revenue -= item.refunded_cents
++            if order.status in ("paid", "refunded"):
++                revenue += sum(item.total_cents for item in items)
++        lines = [
++            SalesLine(
++                ticket_type_id=ticket.id,
++                name=ticket.name,
++                held=held[ticket.id],
++                sold=sold[ticket.id],
++                refunded=refunded[ticket.id],
++            )
++            for ticket in ticket_types
++        ]
++        return SalesView(lines=lines, revenue_cents=revenue)
+diff --git a/src/services/locking.py b/src/services/locking.py
+new file mode 100644
+index 0000000..190024c
+--- /dev/null
++++ b/src/services/locking.py
+@@ -0,0 +1,32 @@
++"""The per-event write lock every mutating ticketing operation starts with."""
++
++import uuid
++from datetime import datetime
++
++from src.core.exceptions import NotFoundError
++from src.models.event import Event
++from src.repositories.event_repository import EventRepository
++from src.repositories.order_repository import OrderRepository
++from src.services.availability import effective_status
++
++
++async def lock_event(
++    events: EventRepository,
++    orders: OrderRepository,
++    event_id: uuid.UUID,
++    now: datetime,
++) -> Event:
++    """Lock the event for writing, then persist expiry of its stale held orders.
++
++    The lock is taken before any entity is loaded, so everything read afterwards
++    reflects every write committed before the lock was granted.
++    """
++    if not await events.lock(event_id):
++        raise NotFoundError("Event not found")
++    event = await events.get(event_id)
++    if event is None:
++        raise NotFoundError("Event not found")
++    for order, _items in await orders.list_event_orders(event_id):
++        if effective_status(order, now) == "expired":
++            order.status = "expired"
++    return event
+diff --git a/src/services/money.py b/src/services/money.py
+new file mode 100644
+index 0000000..83e344b
+--- /dev/null
++++ b/src/services/money.py
+@@ -0,0 +1,49 @@
++"""Pure money and refund rules. Integer cents only; no floats."""
++
++from datetime import datetime, timedelta
++from typing import Literal
++
++RefundShare = Literal["full", "half"]
++
++
++def round_half_up(numerator: int, denominator: int) -> int:
++    """Round numerator / denominator to the nearest integer, halves going up.
++
++    Both arguments must be non-negative and the denominator positive.
++    """
++    if numerator < 0 or denominator <= 0:
++        raise ValueError(
++            "round_half_up needs a non-negative numerator and a positive denominator"
++        )
++    return (2 * numerator + denominator) // (2 * denominator)
++
++
++def paid_for_first(total_cents: int, quantity: int, k: int) -> int:
++    """Paid for the first k of `quantity` tickets that cost `total_cents` in all."""
++    return round_half_up(total_cents * k, quantity)
++
++
++def discount_cents(percent: int, quantity: int, unit_price_cents: int) -> int:
++    """Discount for an item the code applies to: percent of quantity times unit price."""  # noqa: E501
++    return round_half_up(percent * quantity * unit_price_cents, 100)
++
++
++def refund_share(now: datetime, starts_at: datetime) -> RefundShare | None:
++    """Share of the paid worth that a refund made at `now` gives back.
++
++    7 days or more before the start: all of it. 24 hours or more (under 7 days):
++    half. Under 24 hours, or after the start: None, meaning the refund is refused.
++    """
++    remaining = starts_at - now
++    if remaining >= timedelta(days=7):
++        return "full"
++    if remaining >= timedelta(hours=24):
++        return "half"
++    return None
++
++
++def apply_share(worth_cents: int, share: RefundShare) -> int:
++    """Pay back the share of an item's worth, rounded per item to the nearest cent."""
++    if share == "full":
++        return worth_cents
++    return round_half_up(worth_cents, 2)
+diff --git a/src/services/order_service.py b/src/services/order_service.py
+new file mode 100644
+index 0000000..1a1d832
+--- /dev/null
++++ b/src/services/order_service.py
+@@ -0,0 +1,275 @@
++import uuid
++from dataclasses import dataclass
++from datetime import datetime, timedelta
++
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.core.clock import as_utc
++from src.core.exceptions import (
++    ConflictError,
++    ForbiddenError,
++    InvalidError,
++    NotFoundError,
++)
++from src.models.event import Event
++from src.models.order import Order, OrderItem
++from src.repositories.event_repository import EventRepository
++from src.repositories.order_repository import OrderPair, OrderRepository
++from src.schemas.order import OrderCreate, RefundRequest
++from src.services.availability import compute_taken, effective_status
++from src.services.locking import lock_event
++from src.services.money import apply_share, discount_cents, paid_for_first, refund_share
++
++HELD_OR_PAID_OR_REFUNDED = ("held", "paid", "refunded")
++
++
++@dataclass(frozen=True)
++class OrderView:
++    order: Order
++    items: list[OrderItem]
++    code: str | None
++    status: str
++
++
++@dataclass(frozen=True)
++class RefundResult:
++    amount_cents: int
++    view: OrderView
++
++
++class OrderService:
++    def __init__(self, session: AsyncSession) -> None:
++        self._events = EventRepository(session)
++        self._orders = OrderRepository(session)
++
++    async def _view(self, pair: OrderPair, now: datetime) -> OrderView:
++        order, items = pair
++        code: str | None = None
++        if order.discount_code_id is not None:
++            found = await self._events.get_code(order.discount_code_id)
++            code = found.code if found is not None else None
++        return OrderView(
++            order=order, items=items, code=code, status=effective_status(order, now)
++        )
++
++    async def _require_pair(self, order_id: uuid.UUID) -> OrderPair:
++        pair = await self._orders.get_with_items(order_id)
++        if pair is None:
++            raise NotFoundError("Order not found")
++        return pair
++
++    async def create_order(
++        self, event_id: uuid.UUID, buyer_id: uuid.UUID, body: OrderCreate, now: datetime
++    ) -> OrderView:
++        event = await lock_event(self._events, self._orders, event_id, now)
++        ticket_types = {t.id: t for t in await self._events.get_ticket_types(event.id)}
++        if any(item.ticket_type_id not in ticket_types for item in body.items):
++            raise InvalidError("A ticket type does not belong to this event")
++        if event.cancelled:
++            raise ConflictError("The event is cancelled")
++        if now < as_utc(event.sales_start) or now >= as_utc(event.sales_end):
++            raise ConflictError("Tickets are not on sale at this time")
++
++        pairs = await self._orders.list_event_orders(event.id)
++        old: Order | None = None
++        for order, _items in pairs:
++            if (
++                old is None
++                and order.user_id == buyer_id
++                and effective_status(order, now) == "held"
++            ):
++                old = order
++        others = [pair for pair in pairs if pair[0] is not old]
++
++        code_id: uuid.UUID | None = None
++        applies: set[uuid.UUID] = set()
++        percent = 0
++        if body.code is not None:
++            code = await self._events.get_code_by_key(event.id, body.code.lower())
++            if code is None:
++                raise InvalidError("Unknown discount code")
++            restricted = set(await self._events.code_ticket_type_ids(code.id))
++            applies = {
++                item.ticket_type_id
++                for item in body.items
++                if not restricted or item.ticket_type_id in restricted
++            }
++            if not applies:
++                raise InvalidError("The discount code applies to none of the items")
++            uses = sum(
++                1
++                for order, _items in others
++                if order.discount_code_id == code.id
++                and effective_status(order, now) in HELD_OR_PAID_OR_REFUNDED
++            )
++            if uses >= code.max_uses:
++                raise ConflictError("The discount code has been used up")
++            code_id = code.id
++            percent = code.percent
++
++        taken = compute_taken(others, now)
++        total_quantity = sum(item.quantity for item in body.items)
++        if total_quantity > event.capacity - taken.total:
++            raise ConflictError("Not enough capacity left for this order")
++        for item in body.items:
++            available = ticket_types[item.ticket_type_id].quantity - taken.by_type.get(
++                item.ticket_type_id, 0
++            )
++            if item.quantity > available:
++                raise ConflictError("Not enough tickets of this type left")
++        buyer_taken = compute_taken(
++            [pair for pair in others if pair[0].user_id == buyer_id], now
++        )
++        if buyer_taken.total + total_quantity > event.max_per_user:
++            raise ConflictError(
++                "This would exceed the number of tickets allowed per user"
++            )
++
++        order = Order(
++            id=uuid.uuid4(),
++            event_id=event.id,
++            user_id=buyer_id,
++            discount_code_id=code_id,
++            status="held",
++            created_at=now,
++            expires_at=now + timedelta(minutes=event.hold_minutes),
++        )
++        items: list[OrderItem] = []
++        for position, requested in enumerate(body.items):
++            ticket = ticket_types[requested.ticket_type_id]
++            discount = 0
++            if requested.ticket_type_id in applies:
++                discount = discount_cents(
++                    percent, requested.quantity, ticket.price_cents
++                )
++            items.append(
++                OrderItem(
++                    id=uuid.uuid4(),
++                    order_id=order.id,
++                    position=position,
++                    ticket_type_id=ticket.id,
++                    quantity=requested.quantity,
++                    unit_price_cents=ticket.price_cents,
++                    discount_cents=discount,
++                    total_cents=requested.quantity * ticket.price_cents - discount,
++                    refunded_quantity=0,
++                    refunded_cents=0,
++                )
++            )
++        if old is not None:
++            old.status = "cancelled"
++        self._orders.add(order, items)
++        await self._orders.commit()
++        return await self._view((order, items), now)
++
++    async def _transition(
++        self, order_id: uuid.UUID, buyer_id: uuid.UUID, now: datetime, new_status: str
++    ) -> OrderView:
++        event_id = await self._orders.event_id_of(order_id)
++        if event_id is None:
++            raise NotFoundError("Order not found")
++        await lock_event(self._events, self._orders, event_id, now)
++        pair = await self._require_pair(order_id)
++        order = pair[0]
++        if order.user_id != buyer_id:
++            raise ForbiddenError("Only the buyer may do this")
++        if effective_status(order, now) != "held":
++            raise ConflictError("Only a held order can be changed this way")
++        order.status = new_status
++        await self._orders.commit()
++        return await self._view(pair, now)
++
++    async def pay(
++        self, order_id: uuid.UUID, buyer_id: uuid.UUID, now: datetime
++    ) -> OrderView:
++        return await self._transition(order_id, buyer_id, now, "paid")
++
++    async def cancel(
++        self, order_id: uuid.UUID, buyer_id: uuid.UUID, now: datetime
++    ) -> OrderView:
++        return await self._transition(order_id, buyer_id, now, "cancelled")
++
++    async def refund(
++        self,
++        order_id: uuid.UUID,
++        buyer_id: uuid.UUID,
++        body: RefundRequest | None,
++        now: datetime,
++    ) -> RefundResult:
++        event_id = await self._orders.event_id_of(order_id)
++        if event_id is None:
++            raise NotFoundError("Order not found")
++        event: Event = await lock_event(self._events, self._orders, event_id, now)
++        pair = await self._require_pair(order_id)
++        order, items = pair
++        if order.user_id != buyer_id:
++            raise ForbiddenError("Only the buyer may do this")
++        if effective_status(order, now) != "paid":
++            raise ConflictError("Only a paid order can be refunded")
++        share = refund_share(now, as_utc(event.starts_at))
++        if share is None:
++            raise ConflictError("Refunds are not possible within 24 hours of the start")
++
++        chosen: list[tuple[OrderItem, int]] = []
++        if body is None or body.items is None:
++            chosen = [
++                (item, item.quantity - item.refunded_quantity)
++                for item in items
++                if item.quantity - item.refunded_quantity > 0
++            ]
++        else:
++            by_type = {item.ticket_type_id: item for item in items}
++            for requested in body.items:
++                item = by_type.get(requested.ticket_type_id)
++                if item is None:
++                    raise InvalidError("A ticket type is not part of this order")
++                if requested.quantity > item.quantity - item.refunded_quantity:
++                    raise ConflictError("More tickets than the order still has")
++                chosen.append((item, requested.quantity))
++
++        amount = 0
++        for item, count in chosen:
++            done = item.refunded_quantity
++            worth = paid_for_first(
++                item.total_cents, item.quantity, done + count
++            ) - paid_for_first(item.total_cents, item.quantity, done)
++            pay_back = apply_share(worth, share)
++            item.refunded_quantity = done + count
++            item.refunded_cents += pay_back
++            amount += pay_back
++        if all(item.refunded_quantity == item.quantity for item in items):
++            order.status = "refunded"
++        await self._orders.commit()
++        return RefundResult(amount_cents=amount, view=await self._view(pair, now))
++
++    async def get_order(
++        self, order_id: uuid.UUID, viewer_id: uuid.UUID, now: datetime
++    ) -> OrderView:
++        pair = await self._require_pair(order_id)
++        order = pair[0]
++        if order.user_id != viewer_id:
++            event = await self._events.get(order.event_id)
++            if event is None or event.organizer_id != viewer_id:
++                raise ForbiddenError(
++                    "Only the buyer or the organiser may view this order"
++                )
++        return await self._view(pair, now)
++
++    async def list_orders(
++        self,
++        user_id: uuid.UUID,
++        now: datetime,
++        event_id: uuid.UUID | None,
++        status: str | None,
++    ) -> list[OrderView]:
++        views = [
++            await self._view(pair, now)
++            for pair in await self._orders.list_user_orders(user_id, event_id)
++        ]
++        if status is not None:
++            views = [view for view in views if view.status == status]
++        views.sort(
++            key=lambda view: (as_utc(view.order.created_at), str(view.order.id)),
++            reverse=True,
++        )
++        return views
+diff --git a/tests/bdd/conftest.py b/tests/bdd/conftest.py
+index c6bd0bf..c5d53e7 100644
+--- a/tests/bdd/conftest.py
++++ b/tests/bdd/conftest.py
+@@ -67,6 +67,16 @@ def sync_client(bdd_engine):
+ def clean_bdd_db(bdd_engine):
+     yield
+     conn = sqlite3.connect(BDD_TEST_DB_PATH)
+-    conn.execute("DELETE FROM users")
++    # Children first. Every table is cleared so one scenario never sees another's data.
++    for table in (
++        "order_items",
++        "orders",
++        "discount_code_ticket_types",
++        "discount_codes",
++        "ticket_types",
++        "events",
++        "users",
++    ):
++        conn.execute(f"DELETE FROM {table}")
+     conn.commit()
+     conn.close()
+diff --git a/tests/bdd/features/event-ticketing.feature b/tests/bdd/features/event-ticketing.feature
+new file mode 100644
+index 0000000..47b73d1
+--- /dev/null
++++ b/tests/bdd/features/event-ticketing.feature
+@@ -0,0 +1,466 @@
++Feature: Event ticketing with holds, discount codes, refunds and cancelled events
++  Signed-in users organise events and sell tickets, and buy tickets for each other's events.
++  Every request carries the time at which it is made, and all time rules are judged by that time.
++
++  Background:
++    Given the organiser Olivia and the buyers Ben and Chloe are signed in
++
++  # ---------------------------------------------------------------------------
++  # Access and request basics
++  # ---------------------------------------------------------------------------
++
++  Scenario: A request without a signed-in user is refused as unauthenticated
++    Given no one is signed in
++    When someone asks for the list of events at 2027-01-10 10:00 UTC
++    Then the request is refused as unauthenticated
++
++  Scenario: A request without the current time is refused as invalid
++    When someone asks for the list of events without saying what the current time is
++    Then the request is refused as invalid
++
++  Scenario: A time without a UTC offset is refused as invalid
++    When someone asks for the list of events with the current time "2027-01-10 10:00"
++    Then the request is refused as invalid
++
++  Scenario: A time with a UTC offset is accepted and reported in UTC
++    Given an event "Summer Gala" starts at 2027-06-01 19:00 UTC
++    When Ben asks for the event at 2027-01-10 12:00 at offset +02:00
++    Then the event's start time is reported as 2027-06-01T19:00:00Z
++
++  # ---------------------------------------------------------------------------
++  # Creating and viewing events
++  # ---------------------------------------------------------------------------
++
++  Scenario: An organiser creates an event with ticket types
++    When Olivia creates the event "Summer Gala" at 2027-01-10 10:00 UTC with:
++      | capacity | max per user | hold minutes | sales open            | sales close           | starts               |
++      | 100      | 4            | 15           | 2027-01-01 00:00 UTC  | 2027-06-01 18:00 UTC  | 2027-06-01 19:00 UTC |
++    And the ticket types are "Standard" at 2500 cents for 60 tickets and "VIP" at 9000 cents for 20 tickets
++    Then the event is created for Olivia as the organiser
++    And the event is not cancelled
++    And the ticket types keep the order "Standard" then "VIP"
++    And each ticket type shows as available with its full quantity
++
++  Scenario: Ticket types can add up to more than the capacity, and only the capacity limits sales
++    When Olivia creates an event with capacity 10 and ticket types "Standard" for 60 tickets and "VIP" for 20 tickets
++    Then the ticket type "Standard" shows 10 tickets available
++    And the ticket type "VIP" shows 10 tickets available
++
++  Scenario Outline: An event is refused when its details are invalid
++    When Olivia tries to create an event with <problem>
++    Then the request is refused as invalid
++
++    Examples:
++      | problem                                                       |
++      | sales that open after they close                              |
++      | sales that close after the event starts                       |
++      | a name of 101 characters                                      |
++      | a blank name                                                  |
++      | a hold of 61 minutes                                          |
++      | a hold of 0 minutes                                           |
++      | a capacity of 0                                               |
++      | no ticket types                                               |
++      | two ticket types whose names differ only in case              |
++      | a ticket type price below zero                                |
++      | a ticket type quantity of 0                                   |
++
++  Scenario: Anyone signed in can view an event, and the listing is ordered by start time and then name
++    Given an event "Beta Night" starts at 2027-06-01 19:00 UTC
++    And an event "alpha Night" starts at 2027-06-01 19:00 UTC
++    And an event "Early Show" starts at 2027-05-20 18:00 UTC
++    When Chloe asks for the list of events at 2027-01-10 10:00 UTC
++    Then the events are listed as "Early Show", "alpha Night", "Beta Night"
++    And Chloe can view the event "Early Show"
++
++  # ---------------------------------------------------------------------------
++  # Changing events and ticket types
++  # ---------------------------------------------------------------------------
++
++  Scenario: Only the organiser may change an event
++    Given an event "Summer Gala" created by Olivia
++    When Ben tries to rename the event "Summer Gala" to "Winter Gala" at 2027-01-10 10:00 UTC
++    Then the request is refused as forbidden
++    And the event is still called "Summer Gala"
++
++  Scenario: The organiser changes some fields of an event and the other fields stay
++    Given an event "Summer Gala" created by Olivia
++    When Olivia changes the event's name to "Summer Gala Deluxe" at 2027-01-10 10:00 UTC
++    Then the event is called "Summer Gala Deluxe"
++    And the event's capacity and hold time are unchanged
++
++  Scenario: A change that breaks the sales rules is refused
++    Given an event "Summer Gala" created by Olivia
++    When Olivia moves the event's start to before its sales close at 2027-01-10 10:00 UTC
++    Then the request is refused as invalid
++
++  Scenario: Capacity cannot go below the number of tickets already taken
++    Given an event "Summer Gala" created by Olivia with capacity 10
++    And Ben holds 6 tickets of the event at 2027-01-10 10:00 UTC
++    When Olivia changes the capacity to 5 at 2027-01-10 10:05 UTC
++    Then the request is refused as a conflict
++    And the capacity is still 10
++
++  Scenario: Changing a ticket type's price does not change orders already placed
++    Given an event "Summer Gala" created by Olivia
++    And Ben pays for 2 "Standard" tickets at 2500 cents each
++    When Olivia changes the price of "Standard" to 3000 cents at 2027-02-01 10:00 UTC
++    Then Ben's order still shows 2500 cents per ticket and a total of 5000 cents
++
++  Scenario: A ticket type's quantity cannot go below the number of its tickets taken
++    Given an event "Summer Gala" created by Olivia
++    And Ben holds 5 "Standard" tickets at 2027-01-10 10:00 UTC
++    When Olivia changes the quantity of "Standard" to 4 at 2027-01-10 10:05 UTC
++    Then the request is refused as a conflict
++
++  Scenario: A ticket type of another event is treated as unknown
++    Given an event "Summer Gala" created by Olivia with a ticket type "Standard"
++    And an event "Winter Ball" created by Olivia with a ticket type "Gold"
++    When Olivia tries to change the price of "Gold" through the event "Summer Gala" at 2027-01-10 10:00 UTC
++    Then the request is refused as not found
++
++  # ---------------------------------------------------------------------------
++  # Discount codes
++  # ---------------------------------------------------------------------------
++
++  Scenario: The organiser creates a discount code for all ticket types
++    Given an event "Summer Gala" created by Olivia
++    When Olivia creates the code "SUMMER15" worth 15 percent, usable 100 times, at 2027-01-10 10:00 UTC
++    Then the code is created for the event
++
++  Scenario: A discount code applies only to the ticket types it names
++    Given an event "Summer Gala" created by Olivia with ticket types "Standard" and "VIP"
++    And a code "VIPONLY" worth 50 percent for "VIP" only
++    When Ben orders 1 "Standard" and 1 "VIP" with the code "VIPONLY" at 2027-01-10 10:00 UTC
++    Then the order's discount is 0 cents for "Standard" and half the "VIP" price for "VIP"
++
++  Scenario: A discount is rounded to the nearest cent, halves up
++    Given an event "Summer Gala" created by Olivia with a ticket type "Standard" at 333 cents
++    And a code "FIFTEEN" worth 15 percent for all types
++    When Ben orders 3 "Standard" with the code "FIFTEEN" at 2027-01-10 10:00 UTC
++    Then the order's discount is 150 cents and its total is 849 cents
++
++  Scenario: A discount code name is not case sensitive and cannot be duplicated
++    Given an event "Summer Gala" created by Olivia with a code "SUMMER15"
++    When Olivia creates the code "summer15" for the same event at 2027-01-10 10:00 UTC
++    Then the request is refused as a conflict
++
++  Scenario: Only the organiser may create a discount code
++    Given an event "Summer Gala" created by Olivia
++    When Ben tries to create the code "FREEBIE" for the event at 2027-01-10 10:00 UTC
++    Then the request is refused as forbidden
++
++  Scenario: An order with a code that the event does not have is refused as invalid
++    Given an event "Summer Gala" created by Olivia with a ticket type "Standard"
++    When Ben orders 1 "Standard" with the code "NOPE" at 2027-01-10 10:00 UTC
++    Then the request is refused as invalid
++    And nothing is held
++
++  Scenario: A code that applies to none of the items in the order is refused as invalid
++    Given an event "Summer Gala" created by Olivia with ticket types "Standard" and "VIP"
++    And a code "VIPONLY" worth 50 percent for "VIP" only
++    When Ben orders 2 "Standard" with the code "VIPONLY" at 2027-01-10 10:00 UTC
++    Then the request is refused as invalid
++
++  Scenario: A used-up code is refused
++    Given an event "Summer Gala" created by Olivia with a ticket type "Standard"
++    And a code "ONCE" worth 10 percent for all types, usable 1 time
++    And Ben has an order with the code "ONCE" that is paid
++    When Chloe orders 1 "Standard" with the code "ONCE" at 2027-01-10 10:00 UTC
++    Then the request is refused as a conflict
++
++  Scenario: Expired and cancelled orders do not use up a code, held and paid orders do
++    Given an event "Summer Gala" created by Olivia with a ticket type "Standard"
++    And a code "TWICE" worth 10 percent for all types, usable 2 times
++    And Ben has a held order with the code "TWICE" that is cancelled
++    And Chloe has a held order with the code "TWICE" that expires at 2027-01-10 10:15 UTC
++    When Ben orders 1 "Standard" with the code "TWICE" at 2027-01-10 10:30 UTC
++    And Chloe orders 1 "Standard" with the code "TWICE" at 2027-01-10 10:30 UTC
++    Then Ben's order is held
++    And Chloe's order is held
++    And the code "TWICE" has been used by 2 orders
++
++  Scenario: After the event is cancelled, creating a code is refused
++    Given an event "Summer Gala" created by Olivia and cancelled
++    When Olivia creates the code "LATE" for the event at 2027-01-10 10:00 UTC
++    Then the request is refused as a conflict
++
++  # ---------------------------------------------------------------------------
++  # Ordering and holds
++  # ---------------------------------------------------------------------------
++
++  Scenario: A buyer orders tickets and they are held for the hold period
++    Given an event "Summer Gala" created by Olivia with ticket types "Standard" at 2500 cents and "VIP" at 9000 cents, hold 15 minutes
++    When Ben orders 2 "VIP" and 1 "Standard" at 2027-01-10 10:00 UTC
++    Then the order is held
++    And the order was created at 2027-01-10T10:00:00Z and expires at 2027-01-10T10:15:00Z
++    And the order lists "VIP" first, then "Standard"
++    And the order's total is 20500 cents
++    And "VIP" shows 97 tickets available
++
++  Scenario: Tickets cannot be ordered outside the sales period
++    Given an event "Summer Gala" created by Olivia with sales from 2027-01-01 00:00 UTC to 2027-06-01 18:00 UTC
++    When Ben orders 1 ticket at 2026-12-31 23:59 UTC
++    Then the request is refused as a conflict
++    When Ben orders 1 ticket at 2027-06-01 18:00 UTC
++    Then the request is refused as a conflict
++
++  Scenario: Tickets cannot be ordered for a cancelled event
++    Given an event "Summer Gala" created by Olivia and cancelled
++    When Ben orders 1 ticket at 2027-01-10 10:00 UTC
++    Then the request is refused as a conflict
++
++  Scenario: An order is refused when the ticket type does not have enough tickets, and nothing is held
++    Given an event "Summer Gala" created by Olivia with ticket type "Standard" for 3 tickets
++    When Ben orders 4 "Standard" at 2027-01-10 10:00 UTC
++    Then the request is refused as a conflict
++    And "Standard" shows 3 tickets available
++
++  Scenario: An order is refused when the event capacity is not enough, and nothing is held
++    Given an event "Summer Gala" created by Olivia with capacity 5 and ticket type "Standard" for 10 tickets
++    And Chloe holds 4 tickets of the event at 2027-01-10 10:00 UTC
++    When Ben orders 2 "Standard" at 2027-01-10 10:01 UTC
++    Then the request is refused as a conflict
++
++  Scenario: One buyer cannot hold more tickets of an event than allowed per user
++    Given an event "Summer Gala" created by Olivia with max 4 tickets per user and ticket type "Standard"
++    And Ben has paid for 3 "Standard" tickets
++    When Ben orders 2 "Standard" at 2027-01-10 10:01 UTC
++    Then the request is refused as a conflict
++
++  Scenario: A new order replaces the buyer's earlier held order for the same event
++    Given an event "Summer Gala" created by Olivia with ticket type "Standard" for 10 tickets
++    And Ben holds 3 "Standard" tickets at 2027-01-10 10:00 UTC
++    When Ben orders 5 "Standard" at 2027-01-10 10:05 UTC
++    Then Ben's earlier order is cancelled
++    And Ben's new order is held with 5 "Standard" tickets
++    And "Standard" shows 5 tickets available
++
++  Scenario: A replacement order that is refused leaves the earlier held order as it was
++    Given an event "Summer Gala" created by Olivia with ticket type "Standard" for 10 tickets
++    And Ben holds 3 "Standard" tickets at 2027-01-10 10:00 UTC
++    And Chloe holds 7 "Standard" tickets at 2027-01-10 10:00 UTC
++    When Ben orders 4 "Standard" at 2027-01-10 10:05 UTC
++    Then the request is refused as a conflict
++    And Ben's earlier order is still held with 3 "Standard" tickets
++
++  Scenario: An order with a ticket type of another event or a repeated type is refused as invalid
++    Given an event "Summer Gala" created by Olivia with a ticket type "Standard"
++    And an event "Winter Ball" created by Olivia with a ticket type "Gold"
++    When Ben orders 1 "Gold" through the event "Summer Gala" at 2027-01-10 10:00 UTC
++    Then the request is refused as invalid
++    When Ben orders 1 "Standard" twice in one order at 2027-01-10 10:00 UTC
++    Then the request is refused as invalid
++
++  Scenario: A held order expires when its hold time has come, and its tickets become free
++    Given an event "Summer Gala" created by Olivia with ticket type "Standard" for 2 tickets and hold 10 minutes
++    And Ben holds 2 "Standard" tickets at 2027-01-10 10:00 UTC
++    When Chloe asks for the event at 2027-01-10 10:10 UTC
++    Then "Standard" shows 2 tickets available
++    And Ben's order shows as expired
++    When Chloe orders 2 "Standard" at 2027-01-10 10:10 UTC
++    Then Chloe's order is held
++
++  # ---------------------------------------------------------------------------
++  # Paying and cancelling orders
++  # ---------------------------------------------------------------------------
++
++  Scenario: A buyer pays for a held order, even after sales have closed
++    Given an event "Summer Gala" created by Olivia with sales closing 2027-06-01 18:00 UTC and hold 60 minutes
++    And Ben holds 1 ticket at 2027-06-01 17:50 UTC
++    When Ben pays for the order at 2027-06-01 18:30 UTC
++    Then the order is paid
++
++  Scenario: An expired order cannot be paid
++    Given an event "Summer Gala" created by Olivia with hold 10 minutes
++    And Ben holds 1 ticket at 2027-01-10 10:00 UTC
++    When Ben pays for the order at 2027-01-10 10:10 UTC
++    Then the request is refused as a conflict
++
++  Scenario: Only the buyer may pay for an order
++    Given Ben holds 1 ticket at 2027-01-10 10:00 UTC
++    When Chloe tries to pay for Ben's order at 2027-01-10 10:01 UTC
++    Then the request is refused as forbidden
++
++  Scenario: A buyer cancels a held order and its tickets are released
++    Given an event "Summer Gala" created by Olivia with ticket type "Standard" for 2 tickets
++    And Ben holds 2 "Standard" tickets at 2027-01-10 10:00 UTC
++    When Ben cancels the order at 2027-01-10 10:01 UTC
++    Then the order is cancelled
++    And "Standard" shows 2 tickets available
++
++  Scenario: A paid order cannot be cancelled
++    Given Ben has a paid order at 2027-01-10 10:00 UTC
++    When Ben cancels the order at 2027-01-10 10:01 UTC
++    Then the request is refused as a conflict
++
++  # ---------------------------------------------------------------------------
++  # Refunds
++  # ---------------------------------------------------------------------------
++
++  Scenario: A refund made 7 days or more before the event gives back the whole amount
++    Given an event "Summer Gala" created by Olivia starting 2027-06-01 19:00 UTC with ticket type "Standard" at 1000 cents
++    And Ben has paid for 3 "Standard" tickets
++    When Ben refunds all 3 tickets at 2027-05-25 19:00 UTC
++    Then the amount paid back is 3000 cents
++    And the order is refunded
++
++  Scenario: A refund made less than 7 days before the event gives back half, rounded per item
++    Given an event "Summer Gala" created by Olivia starting 2027-06-01 19:00 UTC with ticket type "Standard" at 333 cents
++    And Ben has paid for 2 "Standard" tickets
++    When Ben refunds 1 "Standard" ticket at 2027-05-28 19:00 UTC
++    Then the amount paid back is 167 cents
++    And the order is still paid
++
++  Scenario: A refund made less than 24 hours before the event, or after it has started, is refused
++    Given an event "Summer Gala" created by Olivia starting 2027-06-01 19:00 UTC with ticket type "Standard" at 1000 cents
++    And Ben has paid for 1 "Standard" ticket
++    When Ben refunds 1 "Standard" ticket at 2027-05-31 19:01 UTC
++    Then the request is refused as a conflict
++    When Ben refunds 1 "Standard" ticket at 2027-06-01 19:00 UTC
++    Then the request is refused as a conflict
++
++  Scenario: Exactly 24 hours before the event is still refundable at half
++    Given an event "Summer Gala" created by Olivia starting 2027-06-01 19:00 UTC with ticket type "Standard" at 1000 cents
++    And Ben has paid for 1 "Standard" ticket
++    When Ben refunds 1 "Standard" ticket at 2027-05-31 19:00 UTC
++    Then the amount paid back is 500 cents
++
++  Scenario: Tickets can be refunded in parts, and refunded tickets can be sold again
++    Given an event "Summer Gala" created by Olivia starting 2027-06-01 19:00 UTC with capacity 2 and ticket type "Standard" at 1000 cents
++    And Ben has paid for 2 "Standard" tickets
++    When Ben refunds 1 "Standard" ticket at 2027-05-25 19:00 UTC
++    Then the amount paid back is 1000 cents
++    And the order is still paid
++    When Chloe orders 1 "Standard" at 2027-05-25 19:01 UTC
++    Then Chloe's order is held
++    When Ben refunds the remaining 1 "Standard" ticket at 2027-05-25 19:00 UTC
++    Then the amount paid back is 1000 cents
++    And Ben's order is refunded
++
++  Scenario: Refunding more tickets than the order still has is refused and refunds nothing
++    Given an event "Summer Gala" created by Olivia starting 2027-06-01 19:00 UTC with ticket type "Standard" at 1000 cents
++    And Ben has paid for 2 "Standard" tickets
++    When Ben refunds 3 "Standard" tickets at 2027-05-25 19:00 UTC
++    Then the request is refused as a conflict
++    And Ben's order has all 2 tickets still paid for
++
++  Scenario: Refunding a ticket type that is not in the order is refused as invalid
++    Given an event "Summer Gala" created by Olivia with ticket types "Standard" and "VIP"
++    And Ben has paid for 1 "Standard" ticket
++    When Ben refunds 1 "VIP" ticket at 2027-01-10 10:00 UTC
++    Then the request is refused as invalid
++
++  Scenario: A discounted item is refunded at what was actually paid for each ticket
++    Given an event "Summer Gala" created by Olivia starting 2027-06-01 19:00 UTC with ticket type "Standard" at 333 cents
++    And a code "FIFTEEN" worth 15 percent for all types
++    And Ben has paid for 3 "Standard" tickets with the code "FIFTEEN"
++    When Ben refunds 1 "Standard" ticket at 2027-05-25 19:00 UTC
++    Then the amount paid back is 283 cents
++    When Ben refunds the remaining 2 "Standard" tickets at 2027-05-25 19:00 UTC
++    Then the amount paid back is 566 cents
++    And the order is refunded
++
++  Scenario: Only the buyer may refund an order
++    Given an event "Summer Gala" created by Olivia starting 2027-06-01 19:00 UTC with ticket type "Standard" at 1000 cents
++    And Ben has paid for 1 "Standard" ticket
++    When Chloe tries to refund Ben's order at 2027-01-10 10:00 UTC
++    Then the request is refused as forbidden
++
++  Scenario: An order that is only held cannot be refunded
++    Given an event "Summer Gala" created by Olivia starting 2027-06-01 19:00 UTC with ticket type "Standard" at 1000 cents
++    And Ben holds 1 "Standard" ticket at 2027-01-10 10:00 UTC
++    When Ben refunds that held order at 2027-01-10 10:01 UTC
++    Then the request is refused as a conflict
++
++  # ---------------------------------------------------------------------------
++  # Cancelling an event
++  # ---------------------------------------------------------------------------
++
++  Scenario: Cancelling an event cancels held orders and refunds paid orders in full, even close to the start
++    Given an event "Summer Gala" created by Olivia starting 2027-06-01 19:00 UTC with ticket type "Standard" at 1000 cents for 10 tickets
++    And Ben has paid for 2 "Standard" tickets
++    And Chloe holds 1 "Standard" ticket at 2027-06-01 16:55 UTC
++    When Olivia cancels the event at 2027-06-01 17:00 UTC
++    Then the event is cancelled
++    And Ben's order is refunded
++    And Chloe's order is cancelled
++    And the cancellation reports 1 refunded order and 2000 cents paid back
++
++  Scenario: A paid order that was partly refunded gets only its remaining tickets refunded when the event is cancelled
++    Given an event "Summer Gala" created by Olivia starting 2027-06-01 19:00 UTC with ticket type "Standard" at 1000 cents
++    And Ben has paid for 2 "Standard" tickets
++    And Ben has already refunded 1 "Standard" ticket at 2027-05-25 19:00 UTC
++    When Olivia cancels the event at 2027-05-26 10:00 UTC
++    Then the cancellation reports 1 refunded order and 1000 cents paid back
++
++  Scenario: An event cannot be cancelled twice or after it has started
++    Given an event "Summer Gala" created by Olivia starting 2027-06-01 19:00 UTC
++    When Olivia cancels the event at 2027-06-01 19:00 UTC
++    Then the request is refused as a conflict
++    Given Olivia has cancelled the event at 2027-05-01 10:00 UTC
++    When Olivia cancels the event at 2027-05-01 11:00 UTC
++    Then the request is refused as a conflict
++
++  Scenario: After the event is cancelled, changing it or its ticket types is refused
++    Given an event "Summer Gala" created by Olivia and cancelled
++    When Olivia changes the event's name at 2027-01-10 10:00 UTC
++    Then the request is refused as a conflict
++    When Olivia changes the price of a ticket type of the event at 2027-01-10 10:00 UTC
++    Then the request is refused as a conflict
++
++  Scenario: Only the organiser may cancel an event
++    Given an event "Summer Gala" created by Olivia
++    When Ben tries to cancel the event at 2027-01-10 10:00 UTC
++    Then the request is refused as forbidden
++
++  # ---------------------------------------------------------------------------
++  # Looking up orders and sales
++  # ---------------------------------------------------------------------------
++
++  Scenario: The buyer and the organiser can view an order, and others cannot
++    Given an event "Summer Gala" created by Olivia
++    And Ben holds 1 ticket at 2027-01-10 10:00 UTC
++    When Ben views the order at 2027-01-10 10:01 UTC
++    Then the order is shown
++    When Olivia views the order at 2027-01-10 10:01 UTC
++    Then the order is shown
++    When Chloe views the order at 2027-01-10 10:01 UTC
++    Then the request is refused as forbidden
++
++  Scenario: A buyer's orders are listed newest first and can be filtered by event and status
++    Given Ben has an order for "Summer Gala" created at 2027-01-10 10:00 UTC that is paid
++    And Ben has an order for "Winter Ball" created at 2027-01-11 10:00 UTC that is held
++    And Ben has an order for "Summer Gala" created at 2027-01-12 10:00 UTC that is cancelled
++    When Ben lists his orders at 2027-01-13 10:00 UTC
++    Then the orders are listed newest first
++    When Ben lists his orders with status "paid" at 2027-01-13 10:00 UTC
++    Then only the paid order for "Summer Gala" is listed
++    When Ben lists his orders for "Winter Ball" at 2027-01-13 10:00 UTC
++    Then only the order for "Winter Ball" is listed
++
++  Scenario: An unknown order status in a listing is refused as invalid
++    When Ben lists his orders with status "shipped" at 2027-01-13 10:00 UTC
++    Then the request is refused as invalid
++
++  Scenario: The organiser sees sales figures, and others cannot
++    Given an event "Summer Gala" created by Olivia with ticket types "Standard" at 1000 cents and "VIP" at 5000 cents
++    And Ben has paid for 2 "Standard" tickets
++    And Ben has refunded 1 "Standard" ticket at 2027-05-25 19:00 UTC
++    And Chloe holds 1 "VIP" ticket at 2027-05-26 10:00 UTC
++    When Olivia asks for the sales at 2027-05-26 10:01 UTC
++    Then "Standard" shows 0 held, 1 sold and 1 refunded
++    And "VIP" shows 1 held, 0 sold and 0 refunded
++    And the revenue is 1000 cents
++    When Ben asks for the sales at 2027-05-26 10:01 UTC
++    Then the request is refused as forbidden
++
++  # ---------------------------------------------------------------------------
++  # Simultaneous requests
++  # ---------------------------------------------------------------------------
++
++  Scenario: When several buyers order the last ticket at the same moment, exactly one gets it
++    Given an event "Summer Gala" created by Olivia with ticket type "Standard" for 1 ticket
++    When Ben, Chloe and Dana each order 1 "Standard" at the same moment at 2027-01-10 10:00 UTC
++    Then exactly one of them has a held order
++    And the other two are refused as a conflict
++    And "Standard" shows 0 tickets available
+diff --git a/tests/bdd/test_event_ticketing_bdd.py b/tests/bdd/test_event_ticketing_bdd.py
+new file mode 100644
+index 0000000..e9042b1
+--- /dev/null
++++ b/tests/bdd/test_event_ticketing_bdd.py
+@@ -0,0 +1,1463 @@
++"""Step definitions for features/event-ticketing.feature.
++
++Steps are synchronous and drive the real API through starlette's TestClient.
++Every request states its own `now`, so all time rules are judged by the scenario.
++Read-only checks use `_get`, which does not overwrite the last response.
++"""
++# ruff: noqa: E501  -- step patterns are long regular expressions by nature.
++
++from __future__ import annotations
++
++import re
++import uuid
++from dataclasses import dataclass, field
++from datetime import datetime, timedelta, timezone
++from typing import Any
++
++import pytest
++from pytest_bdd import given, parsers, scenarios, then, when
++from starlette.testclient import TestClient
++
++scenarios("features/event-ticketing.feature")
++
++UTC = timezone.utc
++PASSWORD = "ValidPass1"
++SETUP = datetime(2027, 1, 10, 10, 0, tzinfo=UTC)
++TIME = r"(?P<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC)"
++STATUS_FOR = {
++    "unauthenticated": 401,
++    "invalid": 422,
++    "forbidden": 403,
++    "a conflict": 409,
++    "not found": 404,
++}
++
++
++def parse_utc(text: str) -> datetime:
++    """Parse 'YYYY-MM-DD HH:MM UTC' or an ISO 8601 date-time into an aware UTC datetime."""
++    text = text.strip()
++    if re.match(r"\d{4}-\d{2}-\d{2}T", text):
++        return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(UTC)
++    return datetime.strptime(text.replace(" UTC", ""), "%Y-%m-%d %H:%M").replace(
++        tzinfo=UTC
++    )
++
++
++def iso(value: datetime) -> str:
++    return value.isoformat()
++
++
++@dataclass
++class World:
++    client: TestClient
++    anonymous: bool = False
++    users: dict[str, dict[str, str]] = field(default_factory=dict)
++    events: dict[str, dict[str, Any]] = field(default_factory=dict)
++    current: str | None = None
++    orders: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
++    last_order: tuple[str, dict[str, Any]] | None = None
++    response: Any = None
++    last_now: datetime = SETUP
++    draft: dict[str, Any] | None = None
++    concurrent: list[tuple[str, int]] = field(default_factory=list)
++    refund_amount: int | None = None
++    sales: dict[str, Any] | None = None
++    listing: list[dict[str, Any]] = field(default_factory=list)
++
++
++@pytest.fixture
++def world(sync_client: TestClient) -> World:
++    return World(client=sync_client)
++
++
++# ---------------------------------------------------------------------------
++# Users, requests and lookups
++# ---------------------------------------------------------------------------
++
++
++def ensure_user(w: World, name: str) -> None:
++    if name in w.users:
++        return
++    email = f"{name.lower()}@example.com"
++    w.client.post("/api/v1/auth/register", json={"email": email, "password": PASSWORD})
++    token = w.client.post(
++        "/api/v1/auth/login", json={"email": email, "password": PASSWORD}
++    ).json()["access_token"]
++    me = w.client.get(
++        "/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"}
++    ).json()
++    w.users[name] = {"token": token, "id": me["id"]}
++
++
++def who(name: str) -> str:
++    """'someone' in the feature means a signed-in buyer, Chloe."""
++    return "Chloe" if name == "someone" else name
++
++
++def send(
++    w: World,
++    method: str,
++    path: str,
++    actor: str | None,
++    *,
++    now: datetime | None = None,
++    raw_now: str | None = None,
++    body: Any = None,
++    params: dict[str, str] | None = None,
++) -> Any:
++    """Make a request as `actor` and keep it as the last response."""
++    w.response = _request(w, method, path, actor, now, raw_now, body, params)
++    return w.response
++
++
++def _request(
++    w: World,
++    method: str,
++    path: str,
++    actor: str | None,
++    now: datetime | None,
++    raw_now: str | None,
++    body: Any,
++    params: dict[str, str] | None,
++) -> Any:
++    headers: dict[str, str] = {}
++    if actor is not None and not w.anonymous:
++        ensure_user(w, actor)
++        headers["Authorization"] = f"Bearer {w.users[actor]['token']}"
++    query = dict(params or {})
++    if raw_now is not None:
++        query["now"] = raw_now
++    elif now is not None:
++        w.last_now = now
++        query["now"] = iso(now)
++    return w.client.request(method, path, headers=headers, params=query, json=body)
++
++
++def _get(w: World, actor: str, path: str, params: dict[str, str] | None = None) -> Any:
++    """A read that leaves the last response untouched."""
++    return _request(w, "GET", path, actor, w.last_now, None, None, params)
++
++
++def current_name(w: World) -> str:
++    if w.current is None:
++        create_event(w, "Summer Gala")
++    assert w.current is not None
++    return w.current
++
++
++def event_id(w: World, name: str) -> str:
++    return str(w.events[name]["id"])
++
++
++def event_name_by_id(w: World, value: str) -> str:
++    for name, record in w.events.items():
++        if record["id"] == value:
++            return name
++    raise AssertionError(f"no known event with id {value}")
++
++
++def resolve_type_id(w: World, event_name: str, type_name: str | None) -> str:
++    """Ticket type id of a type of the event; a type of another event or an unknown one
++    resolves to an id the event does not have, so the request is refused."""
++    types = w.events[event_name]["types"]
++    if type_name is None:
++        return str(next(iter(types.values()))["id"])
++    if type_name in types:
++        return str(types[type_name]["id"])
++    for record in w.events.values():
++        if type_name in record["types"]:
++            return str(record["types"][type_name]["id"])
++    return str(uuid.uuid4())
++
++
++def last_order_of(w: World, actor: str) -> dict[str, Any]:
++    orders = w.orders.get(actor)
++    assert orders, f"{actor} has no order in this scenario"
++    return orders[-1]
++
++
++def fetch_order(w: World, owner: str, order_id: str) -> dict[str, Any]:
++    response = _get(w, owner, f"/api/v1/orders/{order_id}")
++    assert response.status_code == 200, response.text
++    return dict(response.json())
++
++
++def fetch_event(w: World, name: str) -> dict[str, Any]:
++    response = _get(w, "Olivia", f"/api/v1/events/{event_id(w, name)}")
++    assert response.status_code == 200, response.text
++    return dict(response.json())
++
++
++# ---------------------------------------------------------------------------
++# Creating events, codes and orders
++# ---------------------------------------------------------------------------
++
++
++def parse_types(segment: str) -> list[tuple[str, int, int]]:
++    segment = re.split(r", hold| and hold| and cancelled| with a code", segment)[0]
++    types = []
++    for match in re.finditer(
++        r'"([^"]+)"(?: at (\d+) cents)?(?: for (\d+) tickets?)?', segment
++    ):
++        name = match.group(1)
++        default_price = 2000 if name == "VIP" else 1000
++        price = int(match.group(2)) if match.group(2) else default_price
++        quantity = int(match.group(3)) if match.group(3) else 100
++        types.append((name, price, quantity))
++    return types
++
++
++def parse_event_rest(rest: str) -> dict[str, Any]:
++    options: dict[str, Any] = {}
++    if match := re.search(r"starting (\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC)", rest):
++        options["starts"] = match.group(1)
++    if match := re.search(
++        r"sales from (\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC) to (\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC)",
++        rest,
++    ):
++        options["sales_start"], options["sales_end"] = match.group(1), match.group(2)
++    if match := re.search(r"sales closing (\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC)", rest):
++        options["sales_end"] = match.group(1)
++    if match := re.search(r"capacity (\d+)", rest):
++        options["capacity"] = int(match.group(1))
++    if match := re.search(r"max (\d+) tickets per user", rest):
++        options["max_per_user"] = int(match.group(1))
++    if match := re.search(r"hold (\d+) minutes", rest):
++        options["hold"] = int(match.group(1))
++    if match := re.search(r"ticket types? (.*)", rest):
++        options["types"] = parse_types(match.group(1))
++    return options
++
++
++def create_event(
++    w: World,
++    name: str,
++    *,
++    organizer: str = "Olivia",
++    starts: str | None = None,
++    sales_start: str | None = None,
++    sales_end: str | None = None,
++    capacity: int = 100,
++    max_per_user: int = 10,
++    hold: int = 10,
++    types: list[tuple[str, int, int]] | None = None,
++    now: datetime = SETUP,
++) -> dict[str, Any]:
++    starts_dt = parse_utc(starts or "2027-06-01 19:00 UTC")
++    sales_end_dt = parse_utc(sales_end) if sales_end else starts_dt
++    body = {
++        "name": name,
++        "starts_at": iso(starts_dt),
++        "sales_start": iso(parse_utc(sales_start or "2027-01-01 00:00 UTC")),
++        "sales_end": iso(sales_end_dt),
++        "capacity": capacity,
++        "max_per_user": max_per_user,
++        "hold_minutes": hold,
++        "ticket_types": [
++            {"name": n, "price_cents": p, "quantity": q}
++            for n, p, q in (types or [("Standard", 1000, 100)])
++        ],
++    }
++    response = send(w, "POST", "/api/v1/events", organizer, now=now, body=body)
++    assert response.status_code == 201, response.text
++    created = dict(response.json())
++    w.events[name] = {
++        "id": created["id"],
++        "capacity": capacity,
++        "hold": hold,
++        "max_per_user": max_per_user,
++        "starts": iso(starts_dt),
++        "sales_end": iso(sales_end_dt),
++        "types": {t["name"]: t for t in created["ticket_types"]},
++    }
++    w.current = name
++    return created
++
++
++def ensure_event(w: World, name: str) -> None:
++    if name not in w.events:
++        create_event(w, name)
++
++
++def create_code(
++    w: World,
++    event_name: str,
++    code: str,
++    *,
++    percent: int = 15,
++    only: str | None = None,
++    uses: int = 100,
++    actor: str = "Olivia",
++    now: datetime = SETUP,
++) -> Any:
++    body: dict[str, Any] = {"code": code, "percent": percent, "max_uses": uses}
++    if only is not None:
++        body["ticket_type_ids"] = [resolve_type_id(w, event_name, only)]
++    return send(
++        w,
++        "POST",
++        f"/api/v1/events/{event_id(w, event_name)}/codes",
++        actor,
++        now=now,
++        body=body,
++    )
++
++
++def place_order(
++    w: World,
++    actor: str,
++    items: list[tuple[int, str | None]],
++    when: datetime,
++    *,
++    event_name: str | None = None,
++    code: str | None = None,
++) -> Any:
++    name = event_name or current_name(w)
++    body: dict[str, Any] = {
++        "items": [
++            {
++                "ticket_type_id": resolve_type_id(w, name, type_name),
++                "quantity": quantity,
++            }
++            for quantity, type_name in items
++        ]
++    }
++    if code is not None:
++        body["code"] = code
++    response = send(
++        w,
++        "POST",
++        f"/api/v1/events/{event_id(w, name)}/orders",
++        actor,
++        now=when,
++        body=body,
++    )
++    if response.status_code == 201:
++        order = dict(response.json())
++        w.orders.setdefault(actor, []).append(order)
++        w.last_order = (actor, order)
++    return response
++
++
++def pay_order(w: World, actor: str, order_id: str, when: datetime) -> Any:
++    return send(w, "POST", f"/api/v1/orders/{order_id}/pay", actor, now=when)
++
++
++def cancel_order(w: World, actor: str, order_id: str, when: datetime) -> Any:
++    return send(w, "POST", f"/api/v1/orders/{order_id}/cancel", actor, now=when)
++
++
++def refund_order(
++    w: World,
++    actor: str,
++    order: dict[str, Any],
++    when: datetime,
++    items: list[tuple[int, str]] | None = None,
++) -> Any:
++    body = None
++    if items is not None:
++        name = event_name_by_id(w, order["event_id"])
++        body = {
++            "items": [
++                {
++                    "ticket_type_id": resolve_type_id(w, name, type_name),
++                    "quantity": quantity,
++                }
++                for quantity, type_name in items
++            ]
++        }
++    response = send(
++        w, "POST", f"/api/v1/orders/{order['id']}/refund", actor, now=when, body=body
++    )
++    if response.status_code == 200:
++        w.refund_amount = int(response.json()["amount_cents"])
++    return response
++
++
++def parse_items(text: str) -> list[tuple[int, str | None]]:
++    text = text.strip()
++    twice = text.endswith(" twice in one order")
++    if twice:
++        text = text[: -len(" twice in one order")]
++    items: list[tuple[int, str | None]] = []
++    for part in re.split(r" and ", text):
++        match = re.fullmatch(r'(\d+) (?:"([^"]+)"|tickets?)', part.strip())
++        assert match, f"cannot read order item {part!r}"
++        items.append((int(match.group(1)), match.group(2)))
++    return items * 2 if twice else items
++
++
++def problem_body(problem: str) -> dict[str, Any]:
++    body: dict[str, Any] = {
++        "name": "Summer Gala",
++        "starts_at": iso(parse_utc("2027-06-01 19:00 UTC")),
++        "sales_start": iso(parse_utc("2027-01-01 00:00 UTC")),
++        "sales_end": iso(parse_utc("2027-06-01 19:00 UTC")),
++        "capacity": 100,
++        "max_per_user": 10,
++        "hold_minutes": 10,
++        "ticket_types": [{"name": "Standard", "price_cents": 1000, "quantity": 10}],
++    }
++    types = body["ticket_types"]
++    if problem == "sales that open after they close":
++        body["sales_start"] = iso(parse_utc("2027-02-01 00:00 UTC"))
++        body["sales_end"] = iso(parse_utc("2027-01-01 00:00 UTC"))
++    elif problem == "sales that close after the event starts":
++        body["sales_end"] = iso(parse_utc("2027-06-01 20:00 UTC"))
++    elif problem == "a name of 101 characters":
++        body["name"] = "A" * 101
++    elif problem == "a blank name":
++        body["name"] = "   "
++    elif problem == "a hold of 61 minutes":
++        body["hold_minutes"] = 61
++    elif problem == "a hold of 0 minutes":
++        body["hold_minutes"] = 0
++    elif problem == "a capacity of 0":
++        body["capacity"] = 0
++    elif problem == "no ticket types":
++        body["ticket_types"] = []
++    elif problem == "two ticket types whose names differ only in case":
++        types.append({"name": "standard", "price_cents": 1000, "quantity": 10})
++    elif problem == "a ticket type price below zero":
++        types[0]["price_cents"] = -1
++    elif problem == "a ticket type quantity of 0":
++        types[0]["quantity"] = 0
++    else:
++        raise AssertionError(f"unknown problem: {problem}")
++    return body
++
++
++# ---------------------------------------------------------------------------
++# Background and Given steps
++# ---------------------------------------------------------------------------
++
++
++@given("the organiser Olivia and the buyers Ben and Chloe are signed in")
++def background_signed_in(world: World) -> None:
++    for name in ("Olivia", "Ben", "Chloe"):
++        ensure_user(world, name)
++
++
++@given("no one is signed in")
++def given_no_one_signed_in(world: World) -> None:
++    world.anonymous = True
++
++
++@given(
++    parsers.re(
++        r'^an event "(?P<name>[^"]+)" (?:starts at (?P<starts>\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC)'
++        r"|created by Olivia(?P<rest>.*))$"
++    )
++)
++def given_event(world: World, name: str, starts: str | None, rest: str | None) -> None:
++    rest = rest or ""
++    options = parse_event_rest(rest)
++    if starts is not None:
++        options["starts"] = starts
++    cancelled = "and cancelled" in rest
++    code = re.search(r'with a code "([^"]+)"', rest)
++    create_event(world, name, **_event_kwargs(options))
++    if code:
++        create_code(world, name, code.group(1))
++    if cancelled:
++        cancel_event_as(world, "Olivia", SETUP)
++
++
++def _event_kwargs(options: dict[str, Any]) -> dict[str, Any]:
++    kwargs: dict[str, Any] = {}
++    for key in ("starts", "sales_start", "sales_end", "capacity", "max_per_user"):
++        if key in options:
++            kwargs[key] = options[key]
++    if "hold" in options:
++        kwargs["hold"] = options["hold"]
++    if "types" in options:
++        kwargs["types"] = options["types"]
++    return kwargs
++
++
++@given(
++    parsers.re(
++        r'^a code "(?P<code>[^"]+)" worth (?P<pct>\d+) percent'
++        r'(?: for "(?P<only>[^"]+)" only| for all types)?(?:, usable (?P<uses>\d+) times?)?$'
++    )
++)
++def given_code(
++    world: World, code: str, pct: str, only: str | None, uses: str | None
++) -> None:
++    create_code(
++        world,
++        current_name(world),
++        code,
++        percent=int(pct),
++        only=only,
++        uses=int(uses) if uses else 100,
++    )
++
++
++@given(
++    parsers.re(
++        r'^(?P<actor>\w+) has an order with the code "(?P<code>[^"]+)" that is paid$'
++    )
++)
++def given_paid_order_with_code(world: World, actor: str, code: str) -> None:
++    response = place_order(world, actor, [(1, None)], SETUP, code=code)
++    assert response.status_code == 201, response.text
++    pay_order(world, actor, response.json()["id"], SETUP)
++
++
++@given(
++    parsers.re(
++        r'^(?P<actor>\w+) has a held order with the code "(?P<code>[^"]+)" that is cancelled$'
++    )
++)
++def given_cancelled_held_order(world: World, actor: str, code: str) -> None:
++    response = place_order(world, actor, [(1, None)], SETUP, code=code)
++    assert response.status_code == 201, response.text
++    cancel_order(world, actor, response.json()["id"], SETUP)
++
++
++@given(
++    parsers.re(
++        r'^(?P<actor>\w+) has a held order with the code "(?P<code>[^"]+)" that expires at '
++        + TIME
++        + "$"
++    )
++)
++def given_order_expiring_at(world: World, actor: str, code: str, time: str) -> None:
++    hold = world.events[current_name(world)]["hold"]
++    created = parse_utc(time) - timedelta(minutes=hold)
++    response = place_order(world, actor, [(1, None)], created, code=code)
++    assert response.status_code == 201, response.text
++
++
++@given(parsers.re(r"^(?P<actor>\w+) has a paid order at " + TIME + "$"))
++def given_paid_order(world: World, actor: str, time: str) -> None:
++    response = place_order(world, actor, [(1, None)], parse_utc(time))
++    assert response.status_code == 201, response.text
++    pay_order(world, actor, response.json()["id"], parse_utc(time))
++
++
++@given(
++    parsers.re(
++        r'^(?P<actor>\w+) has an order for "(?P<event>[^"]+)" created at '
++        + TIME
++        + r" that is (?P<state>paid|held|cancelled)$"
++    )
++)
++def given_order_for_event(
++    world: World, actor: str, event: str, time: str, state: str
++) -> None:
++    ensure_event(world, event)
++    when = parse_utc(time)
++    response = place_order(world, actor, [(1, None)], when, event_name=event)
++    assert response.status_code == 201, response.text
++    order_id = response.json()["id"]
++    if state == "paid":
++        pay_order(world, actor, order_id, when)
++    elif state == "cancelled":
++        cancel_order(world, actor, order_id, when)
++
++
++@given(
++    parsers.re(
++        r'^(?P<actor>\w+) holds (?P<quantity>\d+) (?:"(?P<type>[^"]+)" )?tickets? '
++        r"(?:of the event )?at " + TIME + "$"
++    )
++)
++def given_holds(
++    world: World, actor: str, quantity: str, type: str | None, time: str
++) -> None:
++    response = place_order(world, actor, [(int(quantity), type)], parse_utc(time))
++    assert response.status_code == 201, response.text
++
++
++@given(
++    parsers.re(
++        r'^(?P<actor>\w+) pays for (?P<quantity>\d+) "(?P<type>[^"]+)" tickets? at '
++        r"(?P<price>\d+) cents each$"
++    )
++)
++def given_pays_at_price(
++    world: World, actor: str, quantity: str, type: str, price: str
++) -> None:
++    name = current_name(world)
++    record = world.events[name]["types"][type]
++    if record["price_cents"] != int(price):
++        response = send(
++            world,
++            "PATCH",
++            f"/api/v1/events/{event_id(world, name)}/ticket-types/{record['id']}",
++            "Olivia",
++            now=SETUP,
++            body={"price_cents": int(price)},
++        )
++        assert response.status_code == 200, response.text
++        record["price_cents"] = int(price)
++    response = place_order(world, actor, [(int(quantity), type)], SETUP)
++    assert response.status_code == 201, response.text
++    pay_order(world, actor, response.json()["id"], SETUP)
++
++
++@given(
++    parsers.re(
++        r"^(?P<actor>\w+) has paid for (?P<quantity>\d+) (?:\"(?P<type>[^\"]+)\" )?tickets?"
++        r'(?: with the code "(?P<code>[^"]+)")?$'
++    )
++)
++def given_has_paid(
++    world: World, actor: str, quantity: str, type: str | None, code: str | None
++) -> None:
++    response = place_order(world, actor, [(int(quantity), type)], SETUP, code=code)
++    assert response.status_code == 201, response.text
++    pay_order(world, actor, response.json()["id"], SETUP)
++
++
++@given(
++    parsers.re(
++        r'^(?P<actor>\w+) has (?:already )?refunded (?P<quantity>\d+) "(?P<type>[^"]+)" tickets? at '
++        + TIME
++        + "$"
++    )
++)
++def given_has_refunded(
++    world: World, actor: str, quantity: str, type: str, time: str
++) -> None:
++    refund_order(
++        world,
++        actor,
++        last_order_of(world, actor),
++        parse_utc(time),
++        [(int(quantity), type)],
++    )
++
++
++@given(parsers.re(r"^Olivia has cancelled the event at " + TIME + "$"))
++def given_olivia_cancelled(world: World, time: str) -> None:
++    cancel_event_as(world, "Olivia", parse_utc(time))
++
++
++def cancel_event_as(w: World, actor: str, when: datetime) -> Any:
++    return send(
++        w,
++        "POST",
++        f"/api/v1/events/{event_id(w, current_name(w))}/cancel",
++        actor,
++        now=when,
++    )
++
++
++# ---------------------------------------------------------------------------
++# When steps
++# ---------------------------------------------------------------------------
++
++
++@when("someone asks for the list of events without saying what the current time is")
++def when_list_without_now(world: World) -> None:
++    send(world, "GET", "/api/v1/events", "Chloe")
++
++
++@when(
++    parsers.parse('someone asks for the list of events with the current time "{raw}"')
++)
++def when_list_with_raw_now(world: World, raw: str) -> None:
++    send(world, "GET", "/api/v1/events", "Chloe", raw_now=raw)
++
++
++@when(parsers.re(r"^(?P<actor>\w+) asks for the list of events at " + TIME + "$"))
++def when_list_events(world: World, actor: str, time: str) -> None:
++    response = send(world, "GET", "/api/v1/events", who(actor), now=parse_utc(time))
++    if response.status_code == 200:
++        world.listing = list(response.json())
++
++
++@when(
++    parsers.re(
++        r"^(?P<actor>\w+) asks for the event at (?P<clock>\d{4}-\d{2}-\d{2} \d{2}:\d{2}) "
++        r"at offset (?P<offset>[+-]\d{2}:\d{2})$"
++    )
++)
++def when_ask_event_with_offset(
++    world: World, actor: str, clock: str, offset: str
++) -> None:
++    raw = f"{clock}:00{offset}"
++    send(
++        world,
++        "GET",
++        f"/api/v1/events/{event_id(world, current_name(world))}",
++        actor,
++        raw_now=raw,
++    )
++
++
++@when(parsers.re(r"^(?P<actor>\w+) asks for the event at " + TIME + "$"))
++def when_ask_event(world: World, actor: str, time: str) -> None:
++    send(
++        world,
++        "GET",
++        f"/api/v1/events/{event_id(world, current_name(world))}",
++        actor,
++        now=parse_utc(time),
++    )
++
++
++@when(
++    parsers.re(r'^Olivia creates the event "(?P<name>[^"]+)" at ' + TIME + r" with:$"),
++    target_fixture="draft_created",
++)
++def when_create_event_table(
++    world: World, name: str, time: str, datatable: list[list[str]]
++) -> bool:
++    cols = {
++        key.strip(): value.strip() for key, value in zip(datatable[0], datatable[1])
++    }
++    world.draft = {
++        "name": name,
++        "capacity": int(cols["capacity"]),
++        "max_per_user": int(cols["max per user"]),
++        "hold": int(cols["hold minutes"]),
++        "sales_start": cols["sales open"],
++        "sales_end": cols["sales close"],
++        "starts": cols["starts"],
++        "now": parse_utc(time),
++    }
++    return True
++
++
++@when(parsers.re(r"^the ticket types are (?P<types>.+)$"))
++def when_ticket_types_for_draft(world: World, types: str) -> None:
++    draft = world.draft
++    assert draft is not None, "the event details must be given first"
++    world.draft = None
++    create_event(
++        world,
++        draft["name"],
++        starts=draft["starts"],
++        sales_start=draft["sales_start"],
++        sales_end=draft["sales_end"],
++        capacity=draft["capacity"],
++        max_per_user=draft["max_per_user"],
++        hold=draft["hold"],
++        types=parse_types(types),
++        now=draft["now"],
++    )
++
++
++@when(
++    parsers.re(
++        r"^Olivia creates an event with capacity (?P<capacity>\d+) and ticket types (?P<types>.+)$"
++    )
++)
++def when_create_event_with_types(world: World, capacity: str, types: str) -> None:
++    create_event(world, "Summer Gala", capacity=int(capacity), types=parse_types(types))
++
++
++@when(parsers.parse("Olivia tries to create an event with {problem}"))
++def when_create_invalid_event(world: World, problem: str) -> None:
++    send(
++        world, "POST", "/api/v1/events", "Olivia", now=SETUP, body=problem_body(problem)
++    )
++
++
++@when(
++    parsers.re(
++        r'^(?P<actor>\w+) tries to rename the event "(?P<name>[^"]+)" to "(?P<new>[^"]+)" at '
++        + TIME
++        + "$"
++    )
++)
++def when_rename_as(world: World, actor: str, name: str, new: str, time: str) -> None:
++    send(
++        world,
++        "PATCH",
++        f"/api/v1/events/{event_id(world, name)}",
++        actor,
++        now=parse_utc(time),
++        body={"name": new},
++    )
++
++
++@when(
++    parsers.re(
++        r'^Olivia changes the event\'s name to "(?P<new>[^"]+)" at ' + TIME + "$"
++    )
++)
++def when_olivia_renames(world: World, new: str, time: str) -> None:
++    send(
++        world,
++        "PATCH",
++        f"/api/v1/events/{event_id(world, current_name(world))}",
++        "Olivia",
++        now=parse_utc(time),
++        body={"name": new},
++    )
++
++
++@when(parsers.re(r"^Olivia changes the event's name at " + TIME + "$"))
++def when_olivia_renames_unnamed(world: World, time: str) -> None:
++    send(
++        world,
++        "PATCH",
++        f"/api/v1/events/{event_id(world, current_name(world))}",
++        "Olivia",
++        now=parse_utc(time),
++        body={"name": "Summer Gala Renamed"},
++    )
++
++
++@when(
++    parsers.re(
++        r"^Olivia moves the event's start to before its sales close at " + TIME + "$"
++    )
++)
++def when_move_start_before_sales_close(world: World, time: str) -> None:
++    record = world.events[current_name(world)]
++    new_start = parse_utc(record["sales_end"]) - timedelta(hours=1)
++    send(
++        world,
++        "PATCH",
++        f"/api/v1/events/{record['id']}",
++        "Olivia",
++        now=parse_utc(time),
++        body={"starts_at": iso(new_start)},
++    )
++
++
++@when(parsers.re(r"^Olivia changes the capacity to (?P<capacity>\d+) at " + TIME + "$"))
++def when_change_capacity(world: World, capacity: str, time: str) -> None:
++    send(
++        world,
++        "PATCH",
++        f"/api/v1/events/{event_id(world, current_name(world))}",
++        "Olivia",
++        now=parse_utc(time),
++        body={"capacity": int(capacity)},
++    )
++
++
++@when(
++    parsers.re(
++        r'^Olivia changes the price of "(?P<type>[^"]+)" to (?P<price>\d+) cents at '
++        + TIME
++        + "$"
++    )
++)
++def when_change_price(world: World, type: str, price: str, time: str) -> None:
++    name = current_name(world)
++    record = world.events[name]["types"][type]
++    send(
++        world,
++        "PATCH",
++        f"/api/v1/events/{event_id(world, name)}/ticket-types/{record['id']}",
++        "Olivia",
++        now=parse_utc(time),
++        body={"price_cents": int(price)},
++    )
++
++
++@when(
++    parsers.re(
++        r'^Olivia changes the quantity of "(?P<type>[^"]+)" to (?P<quantity>\d+) at '
++        + TIME
++        + "$"
++    )
++)
++def when_change_quantity(world: World, type: str, quantity: str, time: str) -> None:
++    name = current_name(world)
++    record = world.events[name]["types"][type]
++    send(
++        world,
++        "PATCH",
++        f"/api/v1/events/{event_id(world, name)}/ticket-types/{record['id']}",
++        "Olivia",
++        now=parse_utc(time),
++        body={"quantity": int(quantity)},
++    )
++
++
++@when(
++    parsers.re(
++        r'^Olivia tries to change the price of "(?P<type>[^"]+)" through the event "(?P<event>[^"]+)" at '
++        + TIME
++        + "$"
++    )
++)
++def when_change_price_through_other_event(
++    world: World, type: str, event: str, time: str
++) -> None:
++    ticket_id = resolve_type_id(world, event, type)
++    send(
++        world,
++        "PATCH",
++        f"/api/v1/events/{event_id(world, event)}/ticket-types/{ticket_id}",
++        "Olivia",
++        now=parse_utc(time),
++        body={"price_cents": 1},
++    )
++
++
++@when(
++    parsers.re(
++        r"^Olivia changes the price of a ticket type of the event at " + TIME + "$"
++    )
++)
++def when_change_any_price(world: World, time: str) -> None:
++    name = current_name(world)
++    record = next(iter(world.events[name]["types"].values()))
++    send(
++        world,
++        "PATCH",
++        f"/api/v1/events/{event_id(world, name)}/ticket-types/{record['id']}",
++        "Olivia",
++        now=parse_utc(time),
++        body={"price_cents": 5000},
++    )
++
++
++@when(
++    parsers.re(
++        r"^(?P<actor>\w+) orders (?P<items>.+?)"
++        r'(?: through the event "(?P<other>[^"]+)")?(?: with the code "(?P<code>[^"]+)")? at '
++        + TIME
++        + "$"
++    )
++)
++def when_order(
++    world: World, actor: str, items: str, other: str | None, code: str | None, time: str
++) -> None:
++    place_order(
++        world, actor, parse_items(items), parse_utc(time), event_name=other, code=code
++    )
++
++
++@when(
++    parsers.re(
++        r"^(?P<a>\w+), (?P<b>\w+) and (?P<c>\w+) each order 1 \"(?P<type>[^\"]+)\" at the same moment at "
++        + TIME
++        + "$"
++    )
++)
++def when_simultaneous_orders(
++    world: World, a: str, b: str, c: str, type: str, time: str
++) -> None:
++    for actor in (a, b, c):
++        response = place_order(world, actor, [(1, type)], parse_utc(time))
++        world.concurrent.append((actor, response.status_code))
++
++
++@when(
++    parsers.re(
++        r'^Olivia creates the code "(?P<code>[^"]+)"'
++        r"(?: worth (?P<pct>\d+) percent, usable (?P<uses>\d+) times?,)?"
++        r"(?: for the (?:same )?event)? at " + TIME + "$"
++    )
++)
++def when_olivia_creates_code(
++    world: World, code: str, pct: str | None, uses: str | None, time: str
++) -> None:
++    create_code(
++        world,
++        current_name(world),
++        code,
++        percent=int(pct) if pct else 15,
++        uses=int(uses) if uses else 100,
++        now=parse_utc(time),
++    )
++
++
++@when(
++    parsers.re(
++        r'^(?P<actor>\w+) tries to create the code "(?P<code>[^"]+)" for the event at '
++        + TIME
++        + "$"
++    )
++)
++def when_actor_creates_code(world: World, actor: str, code: str, time: str) -> None:
++    create_code(world, current_name(world), code, actor=actor, now=parse_utc(time))
++
++
++@when(parsers.re(r"^(?P<actor>\w+) pays for the order at " + TIME + "$"))
++def when_pay(world: World, actor: str, time: str) -> None:
++    pay_order(world, actor, last_order_of(world, actor)["id"], parse_utc(time))
++
++
++@when(
++    parsers.re(
++        r"^(?P<actor>\w+) tries to pay for (?P<owner>\w+)'s order at " + TIME + "$"
++    )
++)
++def when_pay_someone_elses(world: World, actor: str, owner: str, time: str) -> None:
++    pay_order(world, actor, last_order_of(world, owner)["id"], parse_utc(time))
++
++
++@when(parsers.re(r"^(?P<actor>\w+) cancels the order at " + TIME + "$"))
++def when_cancel(world: World, actor: str, time: str) -> None:
++    cancel_order(world, actor, last_order_of(world, actor)["id"], parse_utc(time))
++
++
++@when(
++    parsers.re(
++        r"^(?P<actor>\w+) refunds all (?P<quantity>\d+) tickets at " + TIME + "$"
++    )
++)
++def when_refund_all(world: World, actor: str, quantity: str, time: str) -> None:
++    refund_order(world, actor, last_order_of(world, actor), parse_utc(time))
++
++
++@when(parsers.re(r"^(?P<actor>\w+) refunds that held order at " + TIME + "$"))
++def when_refund_held(world: World, actor: str, time: str) -> None:
++    assert world.last_order is not None
++    refund_order(world, actor, world.last_order[1], parse_utc(time))
++
++
++@when(
++    parsers.re(
++        r'^(?P<actor>\w+) refunds (?:the remaining )?(?P<quantity>\d+) "(?P<type>[^"]+)" tickets? at '
++        + TIME
++        + "$"
++    )
++)
++def when_refund_items(
++    world: World, actor: str, quantity: str, type: str, time: str
++) -> None:
++    refund_order(
++        world,
++        actor,
++        last_order_of(world, actor),
++        parse_utc(time),
++        [(int(quantity), type)],
++    )
++
++
++@when(
++    parsers.re(
++        r"^(?P<actor>\w+) tries to refund (?P<owner>\w+)'s order at " + TIME + "$"
++    )
++)
++def when_refund_someone_elses(world: World, actor: str, owner: str, time: str) -> None:
++    refund_order(world, actor, last_order_of(world, owner), parse_utc(time))
++
++
++@when(parsers.re(r"^Olivia cancels the event at " + TIME + "$"))
++def when_olivia_cancels_event(world: World, time: str) -> None:
++    cancel_event_as(world, "Olivia", parse_utc(time))
++
++
++@when(parsers.re(r"^(?P<actor>\w+) tries to cancel the event at " + TIME + "$"))
++def when_actor_cancels_event(world: World, actor: str, time: str) -> None:
++    cancel_event_as(world, actor, parse_utc(time))
++
++
++@when(parsers.re(r"^(?P<actor>\w+) views the order at " + TIME + "$"))
++def when_view_order(world: World, actor: str, time: str) -> None:
++    assert world.last_order is not None
++    send(
++        world,
++        "GET",
++        f"/api/v1/orders/{world.last_order[1]['id']}",
++        actor,
++        now=parse_utc(time),
++    )
++
++
++@when(parsers.re(r"^(?P<actor>\w+) lists his orders at " + TIME + "$"))
++def when_list_orders(world: World, actor: str, time: str) -> None:
++    response = send(world, "GET", "/api/v1/orders", actor, now=parse_utc(time))
++    world.listing = list(response.json())
++
++
++@when(
++    parsers.re(
++        r'^(?P<actor>\w+) lists his orders with status "(?P<status>[^"]+)" at '
++        + TIME
++        + "$"
++    )
++)
++def when_list_orders_status(world: World, actor: str, status: str, time: str) -> None:
++    response = send(
++        world,
++        "GET",
++        "/api/v1/orders",
++        actor,
++        now=parse_utc(time),
++        params={"status": status},
++    )
++    world.listing = list(response.json()) if response.status_code == 200 else []
++
++
++@when(
++    parsers.re(
++        r'^(?P<actor>\w+) lists his orders for "(?P<event>[^"]+)" at ' + TIME + "$"
++    )
++)
++def when_list_orders_for_event(world: World, actor: str, event: str, time: str) -> None:
++    response = send(
++        world,
++        "GET",
++        "/api/v1/orders",
++        actor,
++        now=parse_utc(time),
++        params={"event_id": event_id(world, event)},
++    )
++    world.listing = list(response.json())
++
++
++@when(parsers.re(r"^(?P<actor>\w+) asks for the sales at " + TIME + "$"))
++def when_ask_sales(world: World, actor: str, time: str) -> None:
++    response = send(
++        world,
++        "GET",
++        f"/api/v1/events/{event_id(world, current_name(world))}/sales",
++        actor,
++        now=parse_utc(time),
++    )
++    if response.status_code == 200:
++        world.sales = dict(response.json())
++
++
++# ---------------------------------------------------------------------------
++# Then steps
++# ---------------------------------------------------------------------------
++
++
++@then(
++    parsers.re(
++        r"^the request is refused as (?P<kind>unauthenticated|invalid|forbidden|a conflict|not found)$"
++    )
++)
++def then_refused(world: World, kind: str) -> None:
++    assert world.response.status_code == STATUS_FOR[kind], world.response.text
++
++
++@then("the other two are refused as a conflict")
++def then_others_refused(world: World) -> None:
++    statuses = [code for _actor, code in world.concurrent]
++    assert sorted(statuses) == [201, 409, 409], statuses
++
++
++@then("exactly one of them has a held order")
++def then_one_held(world: World) -> None:
++    winners = [actor for actor, code in world.concurrent if code == 201]
++    assert len(winners) == 1, world.concurrent
++    order = world.orders[winners[0]][-1]
++    assert fetch_order(world, winners[0], order["id"])["status"] == "held"
++
++
++@then(parsers.parse("the event's start time is reported as {value}"))
++def then_start_reported(world: World, value: str) -> None:
++    assert world.response.status_code == 200, world.response.text
++    assert world.response.json()["starts_at"] == value
++
++
++@then("the event is created for Olivia as the organiser")
++def then_created_for_olivia(world: World) -> None:
++    assert world.response.status_code == 201, world.response.text
++    assert world.response.json()["organizer_id"] == world.users["Olivia"]["id"]
++
++
++@then(parsers.re(r"^the event is (?P<flag>not )?cancelled$"))
++def then_event_cancelled(world: World, flag: str | None) -> None:
++    cancelled = fetch_event(world, current_name(world))["cancelled"]
++    assert cancelled is (flag is None)
++
++
++@then(parsers.parse('the ticket types keep the order "{first}" then "{second}"'))
++def then_type_order(world: World, first: str, second: str) -> None:
++    names = [t["name"] for t in world.response.json()["ticket_types"]]
++    assert names == [first, second]
++
++
++@then("each ticket type shows as available with its full quantity")
++def then_full_quantity(world: World) -> None:
++    for ticket in world.response.json()["ticket_types"]:
++        assert ticket["available"] == ticket["quantity"], ticket
++
++
++@then(
++    parsers.re(
++        r'^(?:the ticket type )?"(?P<name>[^"]+)" shows (?P<count>\d+) tickets? available$'
++    )
++)
++def then_available(world: World, name: str, count: str) -> None:
++    assert _available(world, name) == int(count)
++
++
++def _available(world: World, name: str) -> int:
++    event = fetch_event(world, current_name(world))
++    for ticket in event["ticket_types"]:
++        if ticket["name"] == name:
++            return int(ticket["available"])
++    raise AssertionError(f"no ticket type {name}")
++
++
++@then(parsers.re(r'^(?P<actor>\w+) can view the event "(?P<name>[^"]+)"$'))
++def then_can_view(world: World, actor: str, name: str) -> None:
++    response = _get(world, actor, f"/api/v1/events/{event_id(world, name)}")
++    assert response.status_code == 200, response.text
++    assert response.json()["name"] == name
++
++
++@then(parsers.parse("the events are listed as {names}"))
++def then_listed(world: World, names: str) -> None:
++    expected = re.findall(r'"([^"]+)"', names)
++    assert [event["name"] for event in world.listing] == expected
++
++
++@then(parsers.re(r'^the event is (?:still )?called "(?P<name>[^"]+)"$'))
++def then_called(world: World, name: str) -> None:
++    assert fetch_event(world, current_name(world))["name"] == name
++
++
++@then("the event's capacity and hold time are unchanged")
++def then_unchanged(world: World) -> None:
++    event = fetch_event(world, current_name(world))
++    record = world.events[current_name(world)]
++    assert event["capacity"] == record["capacity"]
++    assert event["hold_minutes"] == record["hold"]
++
++
++@then(parsers.parse("the capacity is still {capacity:d}"))
++def then_capacity_still(world: World, capacity: int) -> None:
++    assert fetch_event(world, current_name(world))["capacity"] == capacity
++
++
++@then(
++    parsers.re(
++        r"^(?P<actor>\w+)'s order still shows (?P<unit>\d+) cents per ticket and a total of (?P<total>\d+) cents$"
++    )
++)
++def then_order_shows_prices(world: World, actor: str, unit: str, total: str) -> None:
++    order = fetch_order(world, actor, last_order_of(world, actor)["id"])
++    assert order["items"][0]["unit_price_cents"] == int(unit)
++    assert order["total_cents"] == int(total)
++
++
++@then(parsers.re(r"^(?P<actor>\w+)'s earlier order is cancelled$"))
++def then_earlier_cancelled(world: World, actor: str) -> None:
++    order = fetch_order(world, actor, world.orders[actor][0]["id"])
++    assert order["status"] == "cancelled"
++
++
++@then(
++    parsers.re(
++        r'^(?P<actor>\w+)\'s earlier order is still held with (?P<quantity>\d+) "(?P<type>[^"]+)" tickets$'
++    )
++)
++def then_earlier_still_held(world: World, actor: str, quantity: str, type: str) -> None:
++    order = fetch_order(world, actor, world.orders[actor][0]["id"])
++    assert order["status"] == "held"
++    assert _quantity_of(world, order, type) == int(quantity)
++
++
++@then(
++    parsers.re(
++        r'^(?P<actor>\w+)\'s new order is held with (?P<quantity>\d+) "(?P<type>[^"]+)" tickets$'
++    )
++)
++def then_new_held(world: World, actor: str, quantity: str, type: str) -> None:
++    order = fetch_order(world, actor, world.orders[actor][-1]["id"])
++    assert order["status"] == "held"
++    assert _quantity_of(world, order, type) == int(quantity)
++
++
++def _quantity_of(world: World, order: dict[str, Any], type_name: str) -> int:
++    type_id = world.events[current_name(world)]["types"][type_name]["id"]
++    return sum(
++        item["quantity"] for item in order["items"] if item["ticket_type_id"] == type_id
++    )
++
++
++@then(
++    parsers.re(
++        r"^(?:(?P<actor>\w+)'s |the )order is (?:still )?(?P<status>held|paid|cancelled|refunded|expired)$"
++    )
++)
++def then_order_status(world: World, actor: str | None, status: str) -> None:
++    owner = actor or _actor_of_last_order(world)
++    order = fetch_order(world, owner, _order_id_for(world, actor))
++    assert order["status"] == status, order
++
++
++@then(parsers.re(r"^(?P<actor>\w+)'s order shows as expired$"))
++def then_order_expired(world: World, actor: str) -> None:
++    assert (
++        fetch_order(world, actor, last_order_of(world, actor)["id"])["status"]
++        == "expired"
++    )
++
++
++@then(
++    parsers.re(
++        r"^the order was created at (?P<created>\S+) and expires at (?P<expires>\S+)$"
++    )
++)
++def then_order_times(world: World, created: str, expires: str) -> None:
++    order = world.last_order[1] if world.last_order else {}
++    assert datetime.fromisoformat(order["created_at"]) == datetime.fromisoformat(
++        created.replace("Z", "+00:00")
++    )
++    assert datetime.fromisoformat(order["expires_at"]) == datetime.fromisoformat(
++        expires.replace("Z", "+00:00")
++    )
++
++
++@then(parsers.parse('the order lists "{first}" first, then "{second}"'))
++def then_order_lists(world: World, first: str, second: str) -> None:
++    names = _item_names(world, world.last_order[1])
++    assert names == [first, second]
++
++
++def _item_names(world: World, order: dict[str, Any]) -> list[str]:
++    names = {
++        t["id"]: name
++        for name, t in world.events[event_name_by_id(world, order["event_id"])][
++            "types"
++        ].items()
++    }
++    return [names[item["ticket_type_id"]] for item in order["items"]]
++
++
++@then(parsers.parse("the order's total is {total:d} cents"))
++def then_order_total(world: World, total: int) -> None:
++    assert world.last_order is not None and world.last_order[1]["total_cents"] == total
++
++
++@then(
++    parsers.parse(
++        "the order's discount is {discount:d} cents and its total is {total:d} cents"
++    )
++)
++def then_order_discount(world: World, discount: int, total: int) -> None:
++    assert world.last_order is not None
++    assert world.last_order[1]["discount_cents"] == discount
++    assert world.last_order[1]["total_cents"] == total
++
++
++@then(
++    parsers.parse(
++        'the order\'s discount is 0 cents for "{free}" and half the "{half}" price for "{check}"'
++    )
++)
++def then_order_half_discount(world: World, free: str, half: str, check: str) -> None:
++    assert world.last_order is not None
++    order = world.last_order[1]
++    names = _item_names(world, order)
++    items = dict(zip(names, order["items"]))
++    assert items[free]["discount_cents"] == 0
++    assert items[check]["discount_cents"] == items[half]["unit_price_cents"] // 2
++
++
++@then("nothing is held")
++def then_nothing_held(world: World) -> None:
++    sales = _get(
++        world, "Olivia", f"/api/v1/events/{event_id(world, current_name(world))}/sales"
++    )
++    assert sales.status_code == 200, sales.text
++    assert all(line["held"] == 0 for line in sales.json()["ticket_types"])
++
++
++@then(parsers.parse('the code "{code}" has been used by {count:d} orders'))
++def then_code_used(world: World, code: str, count: int) -> None:
++    used = 0
++    for name in ("Ben", "Chloe"):
++        response = _get(world, name, "/api/v1/orders")
++        for order in response.json():
++            if order["code"] == code and order["status"] in (
++                "held",
++                "paid",
++                "refunded",
++            ):
++                used += 1
++    assert used == count
++
++
++@then(
++    parsers.re(
++        r'^"(?P<name>[^"]+)" shows (?P<held>\d+) held, (?P<sold>\d+) sold and (?P<refunded>\d+) refunded$'
++    )
++)
++def then_sales_line(
++    world: World, name: str, held: str, sold: str, refunded: str
++) -> None:
++    assert world.sales is not None
++    line = next(line for line in world.sales["ticket_types"] if line["name"] == name)
++    assert (line["held"], line["sold"], line["refunded"]) == (
++        int(held),
++        int(sold),
++        int(refunded),
++    )
++
++
++@then(parsers.parse("the revenue is {cents:d} cents"))
++def then_revenue(world: World, cents: int) -> None:
++    assert world.sales is not None and world.sales["revenue_cents"] == cents
++
++
++@then(
++    parsers.re(
++        r"^(?P<actor>\w+)'s order has all (?P<count>\d+) tickets still paid for$"
++    )
++)
++def then_all_still_paid(world: World, actor: str, count: str) -> None:
++    order = fetch_order(world, actor, last_order_of(world, actor)["id"])
++    assert order["status"] == "paid"
++    assert sum(
++        item["quantity"] - item["refunded_quantity"] for item in order["items"]
++    ) == int(count)
++
++
++@then("the order is shown")
++def then_order_shown(world: World) -> None:
++    assert world.response.status_code == 200, world.response.text
++
++
++@then(parsers.parse("the amount paid back is {cents:d} cents"))
++def then_amount_paid_back(world: World, cents: int) -> None:
++    assert world.refund_amount == cents
++
++
++@then(
++    parsers.re(
++        r"^the cancellation reports (?P<orders>\d+) refunded orders? and (?P<cents>\d+) cents paid back$"
++    )
++)
++def then_cancellation_reports(world: World, orders: str, cents: str) -> None:
++    body = world.response.json()
++    assert world.response.status_code == 200, world.response.text
++    assert body == {"refunded_orders": int(orders), "refunded_cents": int(cents)}
++
++
++@then("the code is created for the event")
++def then_code_created(world: World) -> None:
++    assert world.response.status_code == 201, world.response.text
++    assert world.response.json()["event_id"] == event_id(world, current_name(world))
++
++
++@then(parsers.re(r'^only the (?P<paid>paid )?order for "(?P<event>[^"]+)" is listed$'))
++def then_only_listed(world: World, paid: str | None, event: str) -> None:
++    assert len(world.listing) == 1, world.listing
++    assert world.listing[0]["event_id"] == event_id(world, event)
++    if paid:
++        assert world.listing[0]["status"] == "paid"
++
++
++@then("the orders are listed newest first")
++def then_newest_first(world: World) -> None:
++    created = [datetime.fromisoformat(order["created_at"]) for order in world.listing]
++    assert created == sorted(created, reverse=True)
++
++
++# ---------------------------------------------------------------------------
++# Helpers used by the order-status steps
++# ---------------------------------------------------------------------------
++
++
++def _actor_of_last_order(world: World) -> str:
++    assert world.last_order is not None
++    return world.last_order[0]
++
++
++def _order_id_for(world: World, actor: str | None) -> str:
++    if actor is None:
++        assert world.last_order is not None
++        return str(world.last_order[1]["id"])
++    return str(last_order_of(world, actor)["id"])
+diff --git a/tests/integration/test_ticketing_concurrency.py b/tests/integration/test_ticketing_concurrency.py
+new file mode 100644
+index 0000000..089de51
+--- /dev/null
++++ b/tests/integration/test_ticketing_concurrency.py
+@@ -0,0 +1,108 @@
++"""Simultaneous orders for the last ticket: exactly one must succeed.
++
++Uses a file-backed SQLite database so that several connections really compete for
++the write lock, and fires the requests together with asyncio.gather.
++"""
++
++import asyncio
++import uuid
++from collections.abc import AsyncGenerator
++from datetime import datetime, timedelta, timezone
++from pathlib import Path
++
++import pytest
++from httpx import ASGITransport, AsyncClient
++from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
++
++from src.core.security import create_access_token
++from src.db.base import Base
++from src.db.session import get_db
++from src.main import app
++from src.models.user import User
++
++NOW = datetime(2027, 1, 10, 10, 0, tzinfo=timezone.utc)
++
++
++@pytest.fixture
++async def factory(
++    tmp_path: Path,
++) -> AsyncGenerator[async_sessionmaker[AsyncSession], None]:
++    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'conc.db'}")
++    async with engine.begin() as conn:
++        await conn.run_sync(Base.metadata.create_all)
++    session_factory = async_sessionmaker(
++        engine, class_=AsyncSession, expire_on_commit=False
++    )
++
++    async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
++        async with session_factory() as session:
++            yield session
++
++    app.dependency_overrides[get_db] = override_get_db
++    yield session_factory
++    app.dependency_overrides.pop(get_db, None)
++    await engine.dispose()
++
++
++async def _make_user(
++    factory: async_sessionmaker[AsyncSession], email: str
++) -> tuple[uuid.UUID, str]:
++    async with factory() as session:
++        user = User(email=email, hashed_password="not-used")
++        session.add(user)
++        await session.commit()
++        user_id = user.id
++    return user_id, create_access_token(subject=str(user_id))
++
++
++def _iso(value: datetime) -> str:
++    return value.isoformat()
++
++
++async def test_simultaneous_orders_for_the_last_ticket_give_it_to_exactly_one(
++    factory: async_sessionmaker[AsyncSession],
++) -> None:
++    organizer_id, organizer_token = await _make_user(factory, "org@example.com")
++    buyers = [await _make_user(factory, f"buyer{i}@example.com") for i in range(5)]
++
++    async with AsyncClient(
++        transport=ASGITransport(app=app), base_url="http://test"
++    ) as client:
++        created = await client.post(
++            "/api/v1/events",
++            params={"now": _iso(NOW)},
++            headers={"Authorization": f"Bearer {organizer_token}"},
++            json={
++                "name": "Last Seat",
++                "starts_at": _iso(NOW + timedelta(days=200)),
++                "sales_start": _iso(NOW - timedelta(days=1)),
++                "sales_end": _iso(NOW + timedelta(days=200)),
++                "capacity": 10,
++                "ticket_types": [
++                    {"name": "Standard", "price_cents": 100, "quantity": 1}
++                ],
++            },
++        )
++        assert created.status_code == 201, created.text
++        event = created.json()
++        type_id = event["ticket_types"][0]["id"]
++
++        async def order(token: str) -> int:
++            response = await client.post(
++                f"/api/v1/events/{event['id']}/orders",
++                params={"now": _iso(NOW)},
++                headers={"Authorization": f"Bearer {token}"},
++                json={"items": [{"ticket_type_id": type_id, "quantity": 1}]},
++            )
++            return response.status_code
++
++        statuses = await asyncio.gather(*(order(token) for _, token in buyers))
++
++        assert sorted(statuses) == [201, 409, 409, 409, 409], statuses
++        sales = await client.get(
++            f"/api/v1/events/{event['id']}/sales",
++            params={"now": _iso(NOW)},
++            headers={"Authorization": f"Bearer {organizer_token}"},
++        )
++        assert sales.status_code == 200
++        assert sales.json()["ticket_types"][0]["held"] == 1
+diff --git a/tests/integration/test_ticketing_migration.py b/tests/integration/test_ticketing_migration.py
+new file mode 100644
+index 0000000..39ee6f3
+--- /dev/null
++++ b/tests/integration/test_ticketing_migration.py
+@@ -0,0 +1,71 @@
++"""`alembic upgrade head` must build the same schema as the SQLAlchemy models."""
++
++import os
++import sqlite3
++import subprocess
++import sys
++from pathlib import Path
++
++from src.db.base import Base
++from src.models import event, order, user  # noqa: F401 — register models with metadata
++
++PROJECT_ROOT = Path(__file__).resolve().parents[2]
++TICKETING_TABLES = [
++    "events",
++    "ticket_types",
++    "discount_codes",
++    "discount_code_ticket_types",
++    "orders",
++    "order_items",
++]
++
++
++def _describe(db_path: Path) -> dict[str, object]:
++    conn = sqlite3.connect(db_path)
++    try:
++        described: dict[str, object] = {}
++        for table in TICKETING_TABLES + ["users"]:
++            columns = conn.execute(f"PRAGMA table_info({table})").fetchall()
++            described[table] = sorted(
++                (name, col_type.upper(), bool(notnull), bool(pk))
++                for _cid, name, col_type, notnull, _default, pk in columns
++            )
++            indexes = conn.execute(f"PRAGMA index_list({table})").fetchall()
++            described[f"{table}:indexes"] = sorted(
++                (name, bool(unique))
++                for _seq, name, unique, *_rest in indexes
++                if not name.startswith("sqlite_autoindex")
++            )
++        return described
++    finally:
++        conn.close()
++
++
++def test_migrated_schema_matches_models_on_sqlite(tmp_path: Path) -> None:
++    migrated = tmp_path / "migrated.db"
++    from_models = tmp_path / "from_models.db"
++
++    env = {**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{migrated}"}
++    result = subprocess.run(
++        [sys.executable, "-m", "alembic", "upgrade", "head"],
++        cwd=PROJECT_ROOT,
++        env=env,
++        capture_output=True,
++        text=True,
++        check=False,
++    )
++    assert result.returncode == 0, result.stderr
++
++    import asyncio
++
++    from sqlalchemy.ext.asyncio import create_async_engine
++
++    async def build() -> None:
++        engine = create_async_engine(f"sqlite+aiosqlite:///{from_models}")
++        async with engine.begin() as conn:
++            await conn.run_sync(Base.metadata.create_all)
++        await engine.dispose()
++
++    asyncio.run(build())
++
++    assert _describe(migrated) == _describe(from_models)
+diff --git a/tests/unit/test_money.py b/tests/unit/test_money.py
+new file mode 100644
+index 0000000..dfaff0c
+--- /dev/null
++++ b/tests/unit/test_money.py
+@@ -0,0 +1,106 @@
++from datetime import datetime, timedelta, timezone
++
++import pytest
++from pydantic import ValidationError
++
++from src.schemas.event import EventCreate
++from src.services.money import (
++    apply_share,
++    discount_cents,
++    paid_for_first,
++    refund_share,
++    round_half_up,
++)
++
++START = datetime(2027, 6, 1, 19, 0, tzinfo=timezone.utc)
++
++
++@pytest.mark.parametrize(
++    ("numerator", "denominator", "expected"),
++    [(5, 2, 3), (4, 2, 2), (1, 3, 0), (2, 3, 1), (333, 2, 167), (0, 5, 0)],
++)
++def test_round_half_up(numerator: int, denominator: int, expected: int) -> None:
++    assert round_half_up(numerator, denominator) == expected
++
++
++def test_round_half_up_rejects_bad_input() -> None:
++    with pytest.raises(ValueError):
++        round_half_up(1, 0)
++    with pytest.raises(ValueError):
++        round_half_up(-1, 2)
++
++
++def test_discount_uses_percent_of_quantity_times_price() -> None:
++    assert discount_cents(15, 3, 333) == 150  # 14985 / 100 = 149.85 -> 150
++    assert discount_cents(50, 1, 2000) == 1000
++
++
++def test_paid_for_first_rounds_halves_up() -> None:
++    # 849 cents for 3 tickets: 283 for the first, 566 for the first two.
++    assert paid_for_first(849, 3, 1) == 283
++    assert paid_for_first(849, 3, 3) == 849
++    # 1001 cents for 2 tickets: 500.5 rounds up to 501.
++    assert paid_for_first(1001, 2, 1) == 501
++
++
++def test_refund_share_full_at_exactly_seven_days() -> None:
++    assert refund_share(START - timedelta(days=7), START) == "full"
++
++
++def test_refund_share_half_just_under_seven_days() -> None:
++    assert (
++        refund_share(START - timedelta(days=7) + timedelta(seconds=1), START) == "half"
++    )
++
++
++def test_refund_share_half_at_exactly_twenty_four_hours() -> None:
++    assert refund_share(START - timedelta(hours=24), START) == "half"
++
++
++def test_refund_share_refused_under_twenty_four_hours_and_after_start() -> None:
++    assert (
++        refund_share(START - timedelta(hours=24) + timedelta(seconds=1), START) is None
++    )
++    assert refund_share(START, START) is None
++    assert refund_share(START + timedelta(hours=1), START) is None
++
++
++def test_apply_share_rounds_half_per_item() -> None:
++    assert apply_share(333, "half") == 167
++    assert apply_share(333, "full") == 333
++
++
++def _create_body(**overrides: object) -> dict[str, object]:
++    body: dict[str, object] = {
++        "name": "Gala",
++        "starts_at": "2027-06-01T19:00:00+00:00",
++        "sales_start": "2027-01-01T00:00:00+00:00",
++        "sales_end": "2027-06-01T19:00:00+00:00",
++        "capacity": 10,
++        "ticket_types": [{"name": "Standard", "price_cents": 1, "quantity": 1}],
++    }
++    body.update(overrides)
++    return body
++
++
++def test_event_name_is_checked_after_trimming() -> None:
++    EventCreate.model_validate(_create_body(name="  " + "a" * 100 + "  "))
++    with pytest.raises(ValidationError):
++        EventCreate.model_validate(_create_body(name="  " + "a" * 101 + "  "))
++
++
++def test_event_sales_and_name_rules_are_schema_checks() -> None:
++    with pytest.raises(ValidationError):
++        EventCreate.model_validate(
++            _create_body(
++                sales_start="2027-06-01T18:00:00+00:00",
++                sales_end="2027-06-01T17:00:00+00:00",
++            )
++        )
++    with pytest.raises(ValidationError):
++        EventCreate.model_validate(_create_body(sales_end="2027-06-01T20:00:00+00:00"))
++
++
++def test_event_create_rejects_time_without_offset() -> None:
++    with pytest.raises(ValidationError):
++        EventCreate.model_validate(_create_body(starts_at="2027-06-01T19:00:00"))
