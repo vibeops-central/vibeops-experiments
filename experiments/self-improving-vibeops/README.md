@@ -1,6 +1,6 @@
 # Can VibeOps improve itself?
 
-**Status:** plan written on 2026-12-23, before any run of the loop. **The hidden tests of the decision and held-out tasks await Natu's review.**
+**Status:** baseline running since 09:27 UTC on 2026-12-23. The plan below was written before any run of the loop. **The hidden tests of the decision and held-out tasks await Natu's review.**
 
 A loop proposes one small change to the VibeOps rules, runs Claude Haiku with it, and keeps the change only if Haiku ships more working features. The idea is [issue 12 of the template](https://github.com/vibeops-central/fastapi-vibeops-template/issues/12). One thing differs on purpose: issue 12 keeps a change when a single score goes up, and with runs this noisy that would keep lucky changes.
 
@@ -27,7 +27,7 @@ The decision and held-out tasks were written by two separate agents. The session
 ## The loop
 
 1. **Baseline.** 12 runs of the starting rules (`rules/v0`, the template's current files) on the decision set, 4 per task.
-   Before it, one run on a tuning task checks that candidates now stop after the spec. It costs money from the loop's purse and counts in no comparison.
+   Before it, three runs, one per tuning task, check that candidates now stop after the spec. They cost money from the loop's purse and count in no comparison. (One was planned; the runner does one per task.)
 2. **Propose.** Read the failures on the tuning set (first those of arm 3 in the Haiku-only experiment) and make one small change to `AGENTS.md` or a skill. A rule must be general: no names, fields or behaviour of a task. The reason is written down before the change is tested.
 3. **Screen.** 3 runs on the tuning set, one per task, to catch a change that breaks the process. Dropped if 2 or more runs crash, time out or never pass the VibeOps checks.
 4. **Decide.** 12 runs on the decision set. The change goes on to step 5 if it has at least 3 more working features of 12 than the current rules and no more false claims.
