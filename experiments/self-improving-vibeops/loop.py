@@ -60,13 +60,16 @@ def records() -> list[dict]:
 
 
 def claimed(r: dict) -> bool:
-    said = [t["said"] for t in r["turns"] if t["said"]]
+    # With VibeOps the first message ends with the spec, so what it says is not about the feature.
+    turns = r["turns"] if r["arm"] == 1 else r["turns"][1:]
+    said = [t["said"] for t in turns if t["said"]]
     return bool(said) and said[-1] == "DONE"
 
 
 def go(stage: str, group: str, version: str, first: int, last: int, workers: int = 6) -> None:
     c.TASKS = OLD / "tasks" if group == "tune" else HERE / "tasks" / group
     if version != "none":
+        c.PROMPTS = HERE / "prompts"  # these leave room for the stop after the spec
         built = rules_folder(version)
         workspace.checkout = lambda commit: built if commit == c.VIBEOPS_COMMIT else plain_checkout(commit)
     purse = "heldout" if group == "heldout" else "loop"

@@ -6,6 +6,8 @@ A loop proposes one small change to the VibeOps rules, runs Claude Haiku with it
 
 Models, effort, isolation, the VibeOps checks and scoring are those of the [Haiku against Sonnet experiment](../haiku-vs-sonnet/README.md), arms 1 and 3. Every run is a real headless Claude Code run with `claude-haiku-5-5`.
 
+**One thing the earlier experiment got wrong is fixed here, before any run.** Its working notes told every candidate to "implement the whole feature", so all 12 of its VibeOps runs skipped the stop after the spec. Several said so themselves. The wording in [`prompts/`](prompts/) for runs with VibeOps now says to follow the project's process and to stop where it asks for approval. Approval still comes automatically. Haiku alone keeps the old wording. The checks and the message sent when they fail are unchanged.
+
 ## Three separate task sets
 
 | Set | Tasks | Used for |
@@ -25,6 +27,7 @@ The decision and held-out tasks were written by two separate agents. The session
 ## The loop
 
 1. **Baseline.** 12 runs of the starting rules (`rules/v0`, the template's current files) on the decision set, 4 per task.
+   Before it, one run on a tuning task checks that candidates now stop after the spec. It costs money from the loop's purse and counts in no comparison.
 2. **Propose.** Read the failures on the tuning set (first those of arm 3 in the Haiku-only experiment) and make one small change to `AGENTS.md` or a skill. A rule must be general: no names, fields or behaviour of a task. The reason is written down before the change is tested.
 3. **Screen.** 3 runs on the tuning set, one per task, to catch a change that breaks the process. Dropped if 2 or more runs crash, time out or never pass the VibeOps checks.
 4. **Decide.** 12 runs on the decision set. The change goes on to step 5 if it has at least 3 more working features of 12 than the current rules and no more false claims.
