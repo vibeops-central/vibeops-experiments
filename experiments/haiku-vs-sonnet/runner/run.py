@@ -2,10 +2,12 @@
 
     uv run python run.py trial                    the pre-registered trial (arms 1 and 2)
     uv run python run.py trial 002-trial-harder   its one repeat with harder tasks
+    uv run python run.py haiku-only               arms 1, 3 and 4 with Haiku, at most $25
     uv run python run.py rescore NAME RUN_ID      after correcting a hidden test
     uv run python run.py one ARM TASK ID  a single run, for debugging the harness
 """
 import json
+import random
 import re
 import shutil
 import subprocess
@@ -317,14 +319,81 @@ def trial(name: str, cap: float) -> None:
     print(f"spent on trials so far: ${budget.spent:.2f} of ${cap}", flush=True)
 
 
+HAIKU_ONLY = "003-haiku-vibeops"
+HARNESS_CHECK = "003-harness-check"
+BLOCKS = 4  # 4 blocks x 3 tasks x 3 arms = 12 runs an arm
+
+
+def haiku_plan() -> list[tuple[str, int, str]]:
+    """(run id, arm, task): every block holds each arm and task once, in a seeded random order."""
+    rng = random.Random(20261223)
+    plan = []
+    for b in range(1, BLOCKS + 1):
+        block = [(f"b{b}-arm{a}-{t}", a, t) for a in (1, 3, 4) for t in c.TASK_NAMES]
+        rng.shuffle(block)
+        plan += block
+    return plan
+
+
+def haiku_only(cap: float, workers: int = 4) -> None:
+    """Arms 1, 3 and 4. An arm 4 run starts once its arm 3 partner in the same block is done."""
+    out = c.RUNS / HAIKU_ONLY
+    cost = {p.parent.name: json.loads(p.read_text())["cost_usd"] for p in out.glob("*/run.json")
+            if '"hidden_score"' in p.read_text() or '"scoring_error"' in p.read_text()}
+    checks = [json.loads(p.read_text())["cost_usd"]
+              for p in (c.RUNS / HARNESS_CHECK).glob("*/run.json")]
+    budget = Budget(cap, sum(cost.values()) + sum(checks))
+    worst = c.RUN_BUDGET["haiku"]
+    todo = [j for j in haiku_plan() if j[0] not in cost]
+    lock = threading.Lock()
+
+    def work() -> None:
+        while True:
+            with lock:
+                ready = [j for j in todo
+                         if j[1] != 4 or j[0].replace("arm4", "arm3") in cost]
+                if not todo or (budget.held == 0 and budget.spent + worst > cap):
+                    return
+                job = ready[0] if ready and budget.take(worst) else None
+                if job:
+                    todo.remove(job)
+            if job is None:
+                time.sleep(5)
+                continue
+            run_id, arm, task = job
+            usd = 0.0
+            try:
+                target = cost[run_id.replace("arm4", "arm3")] if arm == 4 else None
+                r = run_one(arm, task, run_id, out, target)
+                usd = r["cost_usd"]
+                print(f"{run_id}: {r['exit_state']} hidden={r.get('hidden_score', 0):.3f} "
+                      f"own={r.get('own_tests')} bugs={r.get('bugs_caught')}/{r.get('bugs_planted')} "
+                      f"said={r['said']} messages={r['attempts']} ${usd:.3f} "
+                      f"{r['agent_seconds']:.0f}s spent=${budget.spent + usd:.2f}", flush=True)
+            except Exception:
+                print(f"{run_id}: Error {traceback.format_exc()[-600:]}", flush=True)
+            finally:
+                with lock:
+                    cost[run_id] = usd
+                    budget.settle(worst, usd)
+
+    with ThreadPoolExecutor(workers) as pool:
+        for f in [pool.submit(work) for _ in range(workers)]:
+            f.result()
+    print(f"finished: {len(cost)} runs, ${budget.spent:.2f} of ${cap}; "
+          f"not started: {[j[0] for j in todo]}", flush=True)
+
+
 if __name__ == "__main__":
     sandbox.prepare_toolchain(workspace.checkout(c.APP_COMMIT))
     c.WORK.mkdir(parents=True, exist_ok=True)
     if sys.argv[1] == "trial":
         trial(sys.argv[2] if len(sys.argv) > 2 else "001-trial", 10.0)
+    elif sys.argv[1] == "haiku-only":
+        haiku_only(25.0)
     elif sys.argv[1] == "rescore":
         rescore(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "one":
-        r = run_one(int(sys.argv[2]), sys.argv[3], sys.argv[4], Path("/srv/debug-runs"),
+        r = run_one(int(sys.argv[2]), sys.argv[3], sys.argv[4], c.RUNS / HARNESS_CHECK,
                     float(sys.argv[5]) if len(sys.argv) > 5 else None)
         print(json.dumps({k: v for k, v in r.items() if k not in ("turns", "hidden_tests")}, indent=1))

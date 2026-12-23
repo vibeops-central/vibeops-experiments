@@ -1,6 +1,6 @@
 # Experiment: haiku-vs-sonnet (pre-registration)
 
-**Status: stopped after the trial, because there was no gap for VibeOps to close. See [TRIAL.md](TRIAL.md).** The rest of this page is the plan, written before any candidate run. Later changes are listed under [Changes](#changes), with the date and the reason.
+**Status: stopped after the trial, because there was no gap for VibeOps to close. See [TRIAL.md](TRIAL.md).** A smaller [Haiku-only experiment](#haiku-only-experiment-planned-2026-12-23-before-any-of-its-runs) follows it. The rest of this page is the plan, written before any candidate run. Later changes are listed under [Changes](#changes), with the date and the reason.
 
 ## Question
 
@@ -92,9 +92,33 @@ Arms 1 and 2, 5 runs each (bookmarks 1, rooms 2, expenses 2), at most $10 at lis
 
 Trial runs never count in the final result. The number of runs for the full experiment is set from the trial's spread, and approved by the owner before it starts.
 
-## Full run (after approval)
+## Full run (not started: the trial found no gap)
 
 All five arms in mixed order, at most $25 at list price, stopping at the cap.
+
+## Haiku-only experiment (planned 2026-12-23, before any of its runs)
+
+The trial left no gap to close, but Haiku shipped 2 of 5 harder features with a bug while saying it was done. The owner asked for a follow-up: **does Haiku improve with VibeOps?**
+
+- **Arms:** 1 (Haiku alone), 3 (Haiku + VibeOps) and 4 (Haiku with the same money, no VibeOps), as defined above. No Sonnet runs.
+- **Tasks and hidden tests:** the three harder tasks exactly as they stand after the trial. They will not be changed. If a hidden test turns out to reject an answer that the text allows, it stays as it is and the result is reported both ways.
+- **Runs:** 12 per arm (4 per task), 36 in all, in 4 blocks. Each block has every arm and task once, in a random order fixed by a seed. Each arm 4 run starts after the arm 3 run of the same block and task, and gets the neutral message until it has spent as much.
+- **Stop rule:** all 36 runs, or $25 at list price, whichever comes first. No run starts if it could pass the cap. There is no early stop for a good or bad result. If the cap stops it, every finished run still counts.
+- **Main measure:** the share of features that fully work (all hidden tests pass), arm 3 against arm 1.
+- **Also reported side by side for each arm:** false claims (said `DONE`, but not working), hidden score, cost per run and per working feature, minutes, messages, the agent's own test result and planted bugs caught.
+- **Test:** arms are shuffled 10,000 times within each task (two-sided permutation test); intervals are the bootstrap intervals described above. With 4 runs per arm and task the bootstrap intervals are too narrow, so the p-value decides.
+
+| Result | Rule |
+|---|---|
+| VibeOps **improves** Haiku | More working features in arm 3 than in arm 1, p below 0.05 |
+| VibeOps **hurts** Haiku | Fewer, p below 0.05 |
+| **No clear effect** | Anything else. That is not proof of no effect |
+
+The gain is credited to VibeOps, not to extra spending, only if arm 3 also beats arm 4 with p below 0.05.
+
+**What 12 runs can show:** only a very large effect, about 60% to 100% working features, or about 7 points of hidden score. The trial's runs are not counted.
+
+**Changes to the set-up, all before the first run:** Claude Code is 2.1.357, a frozen copy, because this machine was updated after the trials. The spending limit per run is $1.50 for every arm (was $1.00), because VibeOps adds messages. Arm 4 can get up to 30 neutral messages (was 12). First, one arm 3 and one arm 4 run on the *first* trial's bookmarks task check that the runner works. They count towards the $25 but not in the results.
 
 ## Isolation
 

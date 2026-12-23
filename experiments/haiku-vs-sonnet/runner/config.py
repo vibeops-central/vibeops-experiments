@@ -13,8 +13,8 @@ VIBEOPS_COMMIT = "713f4ed"  # main: the current AGENTS.md and skills
 
 MODELS = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-6"}
 EFFORT = "medium"  # the default of both models, set explicitly
-CLAUDE = "/opt/claude-code/bin/claude"
-CLAUDE_VERSION = "2.1.356"
+CLAUDE = "/opt/candidate-claude/bin/claude"  # a frozen copy, so it can't update half-way
+CLAUDE_VERSION = "2.1.357"  # the trials used 2.1.356
 TOOLS = "Bash,Read,Edit,Write,Glob,Grep,Skill"
 
 # Same application files in every arm; the VibeOps files are added in the VibeOps arms only.
@@ -35,10 +35,10 @@ TASK_NAMES = ["bookmarks_v2", "rooms_v2", "expenses_v2"]
 FIRST_TASKS = ["bookmarks", "rooms", "expenses"]  # used in 001-trial only: no gap
 
 GATE_ROUNDS = 3  # times failing checks are sent back in the VibeOps arms
-TOPUP_ROUNDS = 12  # most neutral "check your work" messages in arm 4
+TOPUP_ROUNDS = 30  # most neutral "check your work" messages in arm 4
 TURN_TIMEOUT = 2400  # seconds for one message to a candidate
 RUN_TIMEOUT = 5400  # seconds for all of a candidate's messages
-RUN_BUDGET = {"haiku": 1.00, "sonnet": 2.50}  # USD at list price; a runaway stop
+RUN_BUDGET = {"haiku": 1.50, "sonnet": 2.50}  # USD at list price; a runaway stop
 PLANTED_BUGS = 5
 
 # USD per million tokens at list price (cached 2026-12-10). Cache writes: 1.25x (5 min) and 2x

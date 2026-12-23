@@ -79,6 +79,38 @@ def difference(runs, a, b, key="hidden_score"):
     return balanced(ca) - balanced(cb), interval(draws), draws
 
 
+def false_done(runs):
+    for r in runs:
+        r["false_done"] = float(r["said_done"] and not r["working"])
+    return runs
+
+
+def permutation_p(runs, a, b, key):
+    """Two-sided: how often shuffling the arms within each task gives as big a difference."""
+    rng = np.random.default_rng(2)
+    ca, cb = cells(runs, a, key), cells(runs, b, key)
+    tasks = sorted(set(ca) & set(cb))
+    seen = abs(np.mean([ca[t].mean() - cb[t].mean() for t in tasks]))
+    draws = np.zeros(DRAWS)
+    for t in tasks:
+        both = np.concatenate([ca[t], cb[t]])
+        x = rng.permuted(np.tile(both, (DRAWS, 1)), axis=1)
+        n = len(ca[t])
+        draws += (x[:, :n].mean(axis=1) - x[:, n:].mean(axis=1)) / len(tasks)
+    return float((np.sum(np.abs(draws) >= seen - 1e-12) + 1) / (DRAWS + 1))
+
+
+def comparisons(runs):
+    """The tests planned for the Haiku-only experiment."""
+    false_done(runs)
+    print("\n| Comparison | Measure | Difference in points (95% interval) | p |\n|---|---|---|---|")
+    for a, b in ((3, 1), (3, 4), (4, 1)):
+        for key in ("working", "false_done", "hidden_score"):
+            d, ci, _ = difference(runs, a, b, key)
+            print(f"| arm {a} - arm {b} | {key} | {100 * d:+.1f} ({100 * ci[0]:+.1f} to "
+                  f"{100 * ci[1]:+.1f}) | {permutation_p(runs, a, b, key):.3f} |")
+
+
 def main() -> None:
     runs = load(sys.argv[1:] or ["001-trial"])
     print("| Run | Hidden tests | Working | Own tests | Said | Bugs caught | Cost | Minutes | Steps | Exit |")
@@ -97,6 +129,8 @@ def main() -> None:
         if {a, b} <= {r["arm"] for r in runs}:
             d, ci, _ = difference(runs, a, b)
             print(f"arm {a} - arm {b}: {100 * d:+.1f} points ({100 * ci[0]:+.1f} to {100 * ci[1]:+.1f})")
+    if {1, 3, 4} <= {r["arm"] for r in runs}:
+        comparisons(runs)
     print("\nHidden tests that failed, by task and arm:")
     for t in sorted({r["task"] for r in runs}):
         for arm in sorted({r["arm"] for r in runs}):
