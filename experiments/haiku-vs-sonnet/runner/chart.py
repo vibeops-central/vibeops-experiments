@@ -30,19 +30,19 @@ def main() -> None:
             ax.plot([px, x], [py, y], color=COLOR[arm], lw=1, ls=":", zorder=1)
             ax.scatter(px, py, s=90, facecolors="white", edgecolors=COLOR[arm], linewidths=2, zorder=2)
             ax.annotate(f"with the hidden tests as planned:\n{p['working']} of {p['runs']} work", (px, py),
-                        xytext=(0, 12), textcoords="offset points", ha="center", color=SOFT, fontsize=9)
+                        xytext=(0, -12), textcoords="offset points", ha="center", va="top", color=SOFT, fontsize=9)
         ax.scatter(x, y, s=110, color=COLOR[arm], edgecolors="white", linewidths=2, zorder=3)
         left = arm == 3
         ax.annotate(f"{NAME[arm]}\n{s['working']} of {s['runs']} work, ${x:.2f} each", (x, y),
                     xytext=(-10 if left else 10, 0), textcoords="offset points", color=INK,
                     ha="right" if left else "left", va="center")
-    ax.set_xlim(0, 1.3)
+    ax.set_xlim(0.1, 1.35)
     ax.set_ylim(97, 100.4)
     ax.set_yticks([97, 98, 99, 100], ["97%", "98%", "99%", "100%"])
     ax.xaxis.set_major_formatter(lambda v, _: f"${v:.2f}")
     ax.set_xlabel("Cost per working feature, list price", color=SOFT)
     ax.set_ylabel("Hidden tests passed (axis starts at 97%)", color=SOFT)
-    ax.tick_params(colors=SOFT, length=0)
+    ax.tick_params(colors=SOFT, length=0, pad=6)
     ax.grid(axis="y", color="#e6e6e6", lw=0.8)
     ax.set_axisbelow(True)
     for side in ("top", "right", "left"):
