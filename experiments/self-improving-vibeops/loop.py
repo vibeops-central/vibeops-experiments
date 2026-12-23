@@ -25,6 +25,7 @@ TASKS = {"tune": ["bookmarks_v2", "rooms_v2", "expenses_v2"],
          "decide": ["tickets", "stock", "quizzes"],
          "heldout": ["subscriptions", "boards", "rosters"]}
 RUNS = HERE / "runs"
+EXCLUDED = json.loads((HERE / "tasks/decide/excluded.json").read_text())
 CAP = {"loop": 40.0, "heldout": 20.0}
 c.WORK = Path("/srv/candidates-loop")
 import run  # noqa: E402
@@ -111,17 +112,23 @@ def go(stage: str, group: str, version: str, first: int, last: int, workers: int
     print(f"finished: ${budget.spent:.2f} of ${CAP[purse]}", flush=True)
 
 
+def fair(r: dict) -> bool:
+    """Working if the tests an independent audit judged unfair are left out."""
+    skip = EXCLUDED.get(r["task"], [])
+    return bool(r.get("hidden_tests")) and all(v for k, v in r["hidden_tests"].items() if k not in skip)
+
+
 def show() -> None:
     rows = {}
     for r in records():
         version = r["run_id"].split("-")[1]
         rows.setdefault((r["stage"], version), []).append(r)
-    print("| Stage | Rules | Runs | Working | False claims | Hidden score | Cost per run | Minutes |")
-    print("|---|---|---|---|---|---|---|---|")
+    print("| Stage | Rules | Runs | Working | Without unfair tests | False claims | Hidden score | Cost per run | Minutes |")
+    print("|---|---|---|---|---|---|---|---|---|")
     for (stage, version), rs in rows.items():
         n, ok = len(rs), [bool(r.get("working")) for r in rs]
         false = sum(claimed(r) and not w for r, w in zip(rs, ok, strict=True))
-        print(f"| {stage} | {version} | {n} | {sum(ok)} | {false} | "
+        print(f"| {stage} | {version} | {n} | {sum(ok)} | {sum(map(fair, rs))} | {false} | "
               f"{100 * sum(r.get('hidden_score', 0) for r in rs) / n:.1f}% | "
               f"${sum(r['cost_usd'] for r in rs) / n:.2f} | {sum(r['agent_seconds'] for r in rs) / n / 60:.0f} |")
 

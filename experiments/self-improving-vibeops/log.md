@@ -35,3 +35,7 @@ The template's `AGENTS.md` and skills, unchanged.
 - Every one of the 12 runs passed its own tests, so the VibeOps checks had nothing to send back.
 
 The spec becomes the measure of success, and what it leaves out is lost. The rule sends the agent back to the request.
+
+**Fairness check of the decision tests** (independent agent, before any decision run of v1; full text in `AUDIT-decision.md`): of 17 failed tests in the baseline, 11 are real defects and 6 come from 3 of the 39 tickets tests that ask for something the request doesn't state. By real defects the baseline is still 6 of 12. With the 3 tests left out it reads 7 of 12, but one of those tests also catches a real defect, so that count is slightly too kind.
+
+*Set before any decision run of v1:* the tests as planned decide. The count without the 3 tests is shown beside it. If the two disagree on keeping a change, the change is not kept.
