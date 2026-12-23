@@ -94,7 +94,7 @@ $31.93 of the $40 is spent. Another change needs about $17 (screen and decision)
 
 - **expenses: a fault in my design, not in Haiku.** The session grew long, Claude Code summarised it, and the exact request was gone. Nothing in the workspace held a copy. The check wants word-for-word quotes, so Haiku could not write the file. It said so, refused to invent quotes, and answered NOT DONE. My trial of the check beforehand used a file written with the request at hand, so it missed this.
 - **bookmarks:** two checks were sent back, the new one and unwritten scenario tests. Haiku spent its last turn on a test suite that kept hanging and never reached the request file. It again fails the hidden test about deleting a folder.
-- **rooms:** the file quotes the request with 69 blocks, 2 of them "no rule", and names specific tests under them. Here Haiku did the step, after the check sent the work back.
+- **rooms:** the file quotes the request with 69 blocks, 2 of them "no rule", and names specific tests under them. Haiku wrote it before the check ran. The check sent it back once, for two sentences not quoted whole. It led to no new test and no fix in the code.
 
 No false claims in the 3 runs, but two of them simply never finished. Three runs can't show whether the check helps. This says that the change as built doesn't work, not that the idea is wrong.
 

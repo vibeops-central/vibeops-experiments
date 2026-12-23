@@ -27,7 +27,7 @@ It was dropped after the practice runs, by a limit written beforehand: at most o
 
 | Practice run | Fully working | What happened |
 |---|---|---|
-| rooms | yes | Did the step after one return |
+| rooms | yes | Did the step unprompted; the check only found two quoting slips |
 | bookmarks | no | Hit the 40 minute limit on a test suite that kept hanging |
 | expenses | no | Could not quote the request: the session had been summarised and no copy was saved |
 
@@ -36,7 +36,7 @@ The third is my design fault. The check demanded exact quotes without making sur
 ## What we learned
 
 - **Haiku's own tests don't tell you whether a feature works.** With the current rules, all 6 runs that failed had passed their own tests and the VibeOps checks, and all 6 said they were done.
-- **A check gets Haiku to do what advice did not.** In the one practice run that finished, Haiku linked the request to its tests, but only after the check sent the work back.
+- **Asking for a file got the step done, once.** In the one practice run that finished, Haiku linked the request to its tests before the check ran. The other two never wrote the file. The check itself found no missing test and no bug, only two quoting slips.
 - **Long sessions can lose the request.** Claude Code summarises a session that grows too long, and in one run the exact request was gone afterwards. VibeOps saves the spec as a file, but not the request.
 
 ## What needs review
