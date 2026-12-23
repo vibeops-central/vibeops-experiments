@@ -1,6 +1,6 @@
 # Can VibeOps improve itself?
 
-**Status:** change 1 was dropped and the $40 limit was reached. Natu then approved about $17 more for the first test of change 2, which is running; see [`RESULTS.md`](RESULTS.md) and [`log.md`](log.md). The plan below was written before any run of the loop. **The hidden tests of the decision and held-out tasks await Natu's review.**
+**Status:** two changes tried, both dropped: change 1 after 12 decision runs, change 2 after its 3 practice runs. Nothing is running. See [`RESULTS.md`](RESULTS.md) and [`log.md`](log.md). The plan below was written before any run of the loop. **The hidden tests of the decision and held-out tasks await Natu's review.**
 
 A loop proposes one small change to the VibeOps rules, runs Claude Haiku with it, and keeps the change only if Haiku ships more working features. The idea is [issue 12 of the template](https://github.com/vibeops-central/fastapi-vibeops-template/issues/12). One thing differs on purpose: issue 12 keeps a change when a single score goes up, and with runs this noisy that would keep lucky changes.
 

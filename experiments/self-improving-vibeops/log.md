@@ -83,3 +83,21 @@ $31.93 of the $40 is spent. Another change needs about $17 (screen and decision)
 - Same steps and limits as v1: 3 practice runs (dropped if 2 or more crash, time out or never pass the checks), then 12 decision runs against the same baseline. It goes on only with at least 9 of 12 working and at most 6 false claims, on the planned tests; and if the count without the 3 unfair tests disagrees, it is dropped.
 - Spending stops at $48.93 in total ($31.93 plus $17). If the money ends before all 12 runs, the missing ones are reported as not run. The change passes only if 9 already work, and is dropped only if 9 can no longer be reached. Otherwise the result is "undecided".
 - The baseline ran some hours earlier, not mixed with these runs.
+
+**Screen** (3 runs, tuning set): **dropped.** 2 of the 3 runs broke the limit set above, so the 12 decision runs were not started.
+
+| Practice task | Fully working | Said done | VibeOps checks | Cost |
+|---|---|---|---|---|
+| rooms | yes | yes | passed after one return | $1.27 |
+| bookmarks | no | no | never passed: hit the 40 minute limit | $1.44 |
+| expenses | no | no | never passed: sent back 3 times | $1.86 |
+
+- **expenses: a fault in my design, not in Haiku.** The session grew long, Claude Code summarised it, and the exact request was gone. Nothing in the workspace held a copy. The check wants word-for-word quotes, so Haiku could not write the file. It said so, refused to invent quotes, and answered NOT DONE. My trial of the check beforehand used a file written with the request at hand, so it missed this.
+- **bookmarks:** two checks were sent back, the new one and unwritten scenario tests. Haiku spent its last turn on a test suite that kept hanging and never reached the request file. It again fails the hidden test about deleting a folder.
+- **rooms:** the file quotes the request with 69 blocks, 2 of them "no rule", and names specific tests under them. Here Haiku did the step, after the check sent the work back.
+
+No false claims in the 3 runs, but two of them simply never finished. Three runs can't show whether the check helps. This says that the change as built doesn't work, not that the idea is wrong.
+
+Cost: $4.57 of the approved $17. Total $36.50. The other $12.43 is not spent.
+
+**Possible next change (not approved, not run):** the same rule and check, with the exact request saved as a file in the workspace, so a summary can't lose it. About $23 for 3 practice and 12 decision runs.
