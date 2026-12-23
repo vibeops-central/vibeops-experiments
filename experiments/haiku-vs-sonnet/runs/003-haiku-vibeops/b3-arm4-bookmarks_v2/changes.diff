@@ -1,0 +1,3219 @@
+diff --git a/alembic/env.py b/alembic/env.py
+index c175cb7..52de8e3 100644
+--- a/alembic/env.py
++++ b/alembic/env.py
+@@ -6,10 +6,9 @@ from sqlalchemy.engine import Connection
+ from sqlalchemy.ext.asyncio import async_engine_from_config
+ 
+ from alembic import context
+-
+ from src.core.config import settings
+ from src.db.base import Base
+-from src.models import user  # noqa: F401 — registers User model with metadata
++from src.models import bookmark, user  # noqa: F401 — registers models with metadata
+ 
+ config = context.config
+ config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+diff --git a/alembic/versions/0002_create_bookmarks_tables.py b/alembic/versions/0002_create_bookmarks_tables.py
+new file mode 100644
+index 0000000..d99938c
+--- /dev/null
++++ b/alembic/versions/0002_create_bookmarks_tables.py
+@@ -0,0 +1,118 @@
++"""create bookmarks, folders, tags and folder shares tables
++
++Revision ID: 0002
++Revises: 0001
++Create Date: 2026-12-23
++
++"""
++
++from typing import Sequence, Union
++
++import sqlalchemy as sa
++
++from alembic import op
++
++revision: str = "0002"
++down_revision: Union[str, None] = "0001"
++branch_labels: Union[str, Sequence[str], None] = None
++depends_on: Union[str, Sequence[str], None] = None
++
++
++def upgrade() -> None:
++    op.create_table(
++        "bookmark_folders",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("owner_id", sa.Uuid(), nullable=False),
++        sa.Column("parent_id", sa.Uuid(), nullable=True),
++        sa.Column("name", sa.String(100), nullable=False),
++        sa.Column("name_fold", sa.Text(), nullable=False),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
++        sa.ForeignKeyConstraint(["owner_id"], ["users.id"], ondelete="CASCADE"),
++        sa.ForeignKeyConstraint(
++            ["parent_id"], ["bookmark_folders.id"], ondelete="SET NULL"
++        ),
++        sa.PrimaryKeyConstraint("id"),
++    )
++    op.create_index(
++        op.f("ix_bookmark_folders_owner_id"), "bookmark_folders", ["owner_id"]
++    )
++    op.create_index(
++        op.f("ix_bookmark_folders_parent_id"), "bookmark_folders", ["parent_id"]
++    )
++
++    op.create_table(
++        "bookmarks",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("owner_id", sa.Uuid(), nullable=False),
++        sa.Column("folder_id", sa.Uuid(), nullable=True),
++        sa.Column("url", sa.String(2048), nullable=False),
++        sa.Column("url_key", sa.String(64), nullable=False),
++        sa.Column("host", sa.Text(), nullable=False),
++        sa.Column("title", sa.String(200), nullable=False),
++        sa.Column("title_fold", sa.Text(), nullable=False),
++        sa.Column("notes", sa.String(2000), nullable=True),
++        sa.Column("notes_fold", sa.Text(), nullable=False),
++        sa.Column("is_archived", sa.Boolean(), nullable=False),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True),
++        sa.ForeignKeyConstraint(["owner_id"], ["users.id"], ondelete="CASCADE"),
++        sa.ForeignKeyConstraint(
++            ["folder_id"], ["bookmark_folders.id"], ondelete="SET NULL"
++        ),
++        sa.PrimaryKeyConstraint("id"),
++    )
++    op.create_index(op.f("ix_bookmarks_owner_id"), "bookmarks", ["owner_id"])
++    op.create_index(op.f("ix_bookmarks_folder_id"), "bookmarks", ["folder_id"])
++    op.create_index(
++        "uq_bookmarks_owner_url_key_live",
++        "bookmarks",
++        ["owner_id", "url_key"],
++        unique=True,
++        sqlite_where=sa.text("deleted_at IS NULL"),
++        postgresql_where=sa.text("deleted_at IS NULL"),
++    )
++
++    op.create_table(
++        "bookmark_tags",
++        sa.Column("bookmark_id", sa.Uuid(), nullable=False),
++        sa.Column("tag", sa.String(30), nullable=False),
++        sa.Column("position", sa.Integer(), nullable=False),
++        sa.ForeignKeyConstraint(["bookmark_id"], ["bookmarks.id"], ondelete="CASCADE"),
++        sa.PrimaryKeyConstraint("bookmark_id", "tag"),
++    )
++    op.create_index("ix_bookmark_tags_tag", "bookmark_tags", ["tag"])
++
++    op.create_table(
++        "bookmark_folder_shares",
++        sa.Column("folder_id", sa.Uuid(), nullable=False),
++        sa.Column("user_id", sa.Uuid(), nullable=False),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.ForeignKeyConstraint(
++            ["folder_id"], ["bookmark_folders.id"], ondelete="CASCADE"
++        ),
++        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
++        sa.PrimaryKeyConstraint("folder_id", "user_id"),
++    )
++    op.create_index(
++        op.f("ix_bookmark_folder_shares_user_id"),
++        "bookmark_folder_shares",
++        ["user_id"],
++    )
++
++
++def downgrade() -> None:
++    op.drop_index(
++        op.f("ix_bookmark_folder_shares_user_id"), table_name="bookmark_folder_shares"
++    )
++    op.drop_table("bookmark_folder_shares")
++    op.drop_index("ix_bookmark_tags_tag", table_name="bookmark_tags")
++    op.drop_table("bookmark_tags")
++    op.drop_index("uq_bookmarks_owner_url_key_live", table_name="bookmarks")
++    op.drop_index(op.f("ix_bookmarks_folder_id"), table_name="bookmarks")
++    op.drop_index(op.f("ix_bookmarks_owner_id"), table_name="bookmarks")
++    op.drop_table("bookmarks")
++    op.drop_index(op.f("ix_bookmark_folders_parent_id"), table_name="bookmark_folders")
++    op.drop_index(op.f("ix_bookmark_folders_owner_id"), table_name="bookmark_folders")
++    op.drop_table("bookmark_folders")
+diff --git a/alembic/versions/0003_create_bookmark_search_snapshots.py b/alembic/versions/0003_create_bookmark_search_snapshots.py
+new file mode 100644
+index 0000000..59745b2
+--- /dev/null
++++ b/alembic/versions/0003_create_bookmark_search_snapshots.py
+@@ -0,0 +1,64 @@
++"""create bookmark search snapshot tables
++
++Revision ID: 0003
++Revises: 0002
++
++"""
++
++from typing import Sequence, Union
++
++import sqlalchemy as sa
++
++from alembic import op
++
++revision: str = "0003"
++down_revision: Union[str, None] = "0002"
++branch_labels: Union[str, Sequence[str], None] = None
++depends_on: Union[str, Sequence[str], None] = None
++
++
++def upgrade() -> None:
++    op.create_table(
++        "bookmark_search_snapshots",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("owner_id", sa.Uuid(), nullable=False),
++        sa.Column("fingerprint", sa.String(64), nullable=False),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.ForeignKeyConstraint(["owner_id"], ["users.id"], ondelete="CASCADE"),
++        sa.PrimaryKeyConstraint("id"),
++    )
++    op.create_index(
++        op.f("ix_bookmark_search_snapshots_owner_id"),
++        "bookmark_search_snapshots",
++        ["owner_id"],
++    )
++    op.create_index(
++        op.f("ix_bookmark_search_snapshots_created_at"),
++        "bookmark_search_snapshots",
++        ["created_at"],
++    )
++
++    op.create_table(
++        "bookmark_search_snapshot_items",
++        sa.Column("snapshot_id", sa.Uuid(), nullable=False),
++        sa.Column("position", sa.Integer(), nullable=False),
++        sa.Column("bookmark_id", sa.Uuid(), nullable=False),
++        sa.ForeignKeyConstraint(
++            ["snapshot_id"], ["bookmark_search_snapshots.id"], ondelete="CASCADE"
++        ),
++        sa.ForeignKeyConstraint(["bookmark_id"], ["bookmarks.id"], ondelete="CASCADE"),
++        sa.PrimaryKeyConstraint("snapshot_id", "position"),
++    )
++
++
++def downgrade() -> None:
++    op.drop_table("bookmark_search_snapshot_items")
++    op.drop_index(
++        op.f("ix_bookmark_search_snapshots_created_at"),
++        table_name="bookmark_search_snapshots",
++    )
++    op.drop_index(
++        op.f("ix_bookmark_search_snapshots_owner_id"),
++        table_name="bookmark_search_snapshots",
++    )
++    op.drop_table("bookmark_search_snapshots")
+diff --git a/src/api/v1/endpoints/bookmark_folders.py b/src/api/v1/endpoints/bookmark_folders.py
+new file mode 100644
+index 0000000..d5dd7bc
+--- /dev/null
++++ b/src/api/v1/endpoints/bookmark_folders.py
+@@ -0,0 +1,99 @@
++from fastapi import APIRouter, Depends, Response, status
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.api.dependencies import get_current_user
++from src.db.session import get_db
++from src.models.user import User
++from src.schemas.bookmark import (
++    FolderCreate,
++    FolderNode,
++    FolderOut,
++    FolderPatch,
++    ShareCreate,
++    SharedFolderOut,
++    ShareOut,
++)
++from src.services import bookmark_folders as service
++
++router = APIRouter(tags=["bookmark-folders"])
++
++
++@router.post(
++    "/bookmark-folders",
++    response_model=FolderOut,
++    status_code=status.HTTP_201_CREATED,
++)
++async def create_folder(
++    body: FolderCreate,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> FolderOut:
++    folder = await service.create_folder(session, user, body)
++    return FolderOut(id=folder.id, name=folder.name, parent_id=folder.parent_id)
++
++
++@router.get("/bookmark-folders", response_model=list[FolderNode])
++async def list_folders(
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> list[FolderNode]:
++    return await service.folder_tree(session, user.id)
++
++
++@router.get("/bookmark-folders/shared", response_model=list[SharedFolderOut])
++async def list_shared_folders(
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> list[SharedFolderOut]:
++    rows = await service.shared_with_user(session, user)
++    return [SharedFolderOut(id=i, name=n, owner_email=e) for i, n, e in rows]
++
++
++@router.patch("/bookmark-folders/{folder_id}", response_model=FolderOut)
++async def update_folder(
++    folder_id: str,
++    body: FolderPatch,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> FolderOut:
++    folder = await service.update_folder(session, user, folder_id, body)
++    return FolderOut(id=folder.id, name=folder.name, parent_id=folder.parent_id)
++
++
++@router.delete("/bookmark-folders/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)
++async def delete_folder(
++    folder_id: str,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> Response:
++    await service.delete_folder(session, user, folder_id)
++    return Response(status_code=status.HTTP_204_NO_CONTENT)
++
++
++@router.post(
++    "/bookmark-folders/{folder_id}/shares",
++    response_model=ShareOut,
++    status_code=status.HTTP_201_CREATED,
++)
++async def share_folder(
++    folder_id: str,
++    body: ShareCreate,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> ShareOut:
++    target = await service.share_folder(session, user, folder_id, body.email)
++    return ShareOut(user_id=target.id, email=target.email)
++
++
++@router.delete(
++    "/bookmark-folders/{folder_id}/shares/{user_id}",
++    status_code=status.HTTP_204_NO_CONTENT,
++)
++async def unshare_folder(
++    folder_id: str,
++    user_id: str,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> Response:
++    await service.unshare_folder(session, user, folder_id, user_id)
++    return Response(status_code=status.HTTP_204_NO_CONTENT)
+diff --git a/src/api/v1/endpoints/bookmarks.py b/src/api/v1/endpoints/bookmarks.py
+new file mode 100644
+index 0000000..a18536f
+--- /dev/null
++++ b/src/api/v1/endpoints/bookmarks.py
+@@ -0,0 +1,161 @@
++from typing import Literal
++
++from fastapi import APIRouter, Depends, Query, Response, status
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.api.dependencies import get_current_user
++from src.db.session import get_db
++from src.models.user import User
++from src.schemas.bookmark import (
++    BookmarkCreate,
++    BookmarkOut,
++    BookmarkPage,
++    BookmarkPatch,
++    ImportRequest,
++    ImportResponse,
++    ImportResult,
++    TagCount,
++    TagRenameRequest,
++    TagRenameResult,
++    TrashedBookmarkOut,
++    bookmark_out,
++    trashed_bookmark_out,
++)
++from src.services import bookmarks as service
++
++router = APIRouter(tags=["bookmarks"])
++
++
++@router.post(
++    "/bookmarks", response_model=BookmarkOut, status_code=status.HTTP_201_CREATED
++)
++async def create_bookmark(
++    body: BookmarkCreate,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> BookmarkOut:
++    bookmark = await service.create_bookmark(session, user, body)
++    return bookmark_out(bookmark)
++
++
++@router.get("/bookmarks", response_model=BookmarkPage)
++async def list_bookmarks(
++    folder: str | None = None,
++    deep: bool = False,
++    archived: Literal["false", "true", "all"] = "false",
++    q: str = "",
++    sort: Literal["newest", "oldest", "title"] = "newest",
++    limit: int = Query(20, ge=1, le=100),
++    cursor: str | None = None,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> BookmarkPage:
++    rows, total, next_cursor = await service.list_bookmarks(
++        session,
++        user,
++        folder=folder,
++        deep=deep,
++        archived=archived,
++        q=q,
++        sort=sort,
++        limit=limit,
++        cursor=cursor,
++    )
++    return BookmarkPage(
++        items=[bookmark_out(b) for b in rows], total=total, next_cursor=next_cursor
++    )
++
++
++# Fixed paths are declared before "/bookmarks/{bookmark_id}" so they win.
++
++
++@router.get("/bookmarks/trash", response_model=list[TrashedBookmarkOut])
++async def list_trash(
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> list[TrashedBookmarkOut]:
++    rows = await service.list_trash(session, user)
++    return [trashed_bookmark_out(b) for b in rows]
++
++
++@router.get("/bookmarks/tags", response_model=list[TagCount])
++async def list_tags(
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> list[TagCount]:
++    return await service.list_tags(session, user)
++
++
++@router.post("/bookmarks/tags/rename", response_model=TagRenameResult)
++async def rename_tag(
++    body: TagRenameRequest,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> TagRenameResult:
++    changed = await service.rename_tag(session, user, body.from_, body.to)
++    return TagRenameResult(changed=changed)
++
++
++@router.post("/bookmarks/import", response_model=ImportResponse)
++async def import_bookmarks(
++    body: ImportRequest,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> ImportResponse:
++    outcomes = await service.import_bookmarks(session, user, body.bookmarks)
++    results = [ImportResult(status=s, id=i) for s, i in outcomes]
++    return ImportResponse(
++        created=sum(1 for r in results if r.status == "created"),
++        results=results,
++    )
++
++
++@router.get("/bookmarks/{bookmark_id}", response_model=BookmarkOut)
++async def get_bookmark(
++    bookmark_id: str,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> BookmarkOut:
++    bookmark, _ = await service.get_visible_bookmark(session, user, bookmark_id)
++    return bookmark_out(bookmark)
++
++
++@router.patch("/bookmarks/{bookmark_id}", response_model=BookmarkOut)
++async def update_bookmark(
++    bookmark_id: str,
++    body: BookmarkPatch,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> BookmarkOut:
++    bookmark = await service.update_bookmark(session, user, bookmark_id, body)
++    return bookmark_out(bookmark)
++
++
++@router.delete("/bookmarks/{bookmark_id}", status_code=status.HTTP_204_NO_CONTENT)
++async def trash_bookmark(
++    bookmark_id: str,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> Response:
++    await service.trash_bookmark(session, user, bookmark_id)
++    return Response(status_code=status.HTTP_204_NO_CONTENT)
++
++
++@router.post("/bookmarks/{bookmark_id}/restore", response_model=BookmarkOut)
++async def restore_bookmark(
++    bookmark_id: str,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> BookmarkOut:
++    bookmark = await service.restore_bookmark(session, user, bookmark_id)
++    return bookmark_out(bookmark)
++
++
++@router.delete("/bookmarks/trash/{bookmark_id}", status_code=status.HTTP_204_NO_CONTENT)
++async def purge_bookmark(
++    bookmark_id: str,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> Response:
++    await service.purge_bookmark(session, user, bookmark_id)
++    return Response(status_code=status.HTTP_204_NO_CONTENT)
+diff --git a/src/api/v1/router.py b/src/api/v1/router.py
+index 023df5c..c37cda7 100644
+--- a/src/api/v1/router.py
++++ b/src/api/v1/router.py
+@@ -1,6 +1,10 @@
+ from fastapi import APIRouter
+ 
+ from src.api.v1.endpoints.auth import router as auth_router
++from src.api.v1.endpoints.bookmark_folders import router as bookmark_folders_router
++from src.api.v1.endpoints.bookmarks import router as bookmarks_router
+ 
+ v1_router = APIRouter(prefix="/api/v1")
+ v1_router.include_router(auth_router)
++v1_router.include_router(bookmarks_router)
++v1_router.include_router(bookmark_folders_router)
+diff --git a/src/core/api_errors.py b/src/core/api_errors.py
+new file mode 100644
+index 0000000..b988ab6
+--- /dev/null
++++ b/src/core/api_errors.py
+@@ -0,0 +1,32 @@
++from fastapi import Request
++from fastapi.responses import JSONResponse
++
++
++class ApiError(Exception):
++    """An error with an HTTP status code, rendered as {"detail": ...}."""
++
++    status_code: int = 400
++
++    def __init__(self, detail: str) -> None:
++        super().__init__(detail)
++        self.detail = detail
++
++
++class NotFoundError(ApiError):
++    status_code = 404
++
++
++class ForbiddenError(ApiError):
++    status_code = 403
++
++
++class ConflictError(ApiError):
++    status_code = 409
++
++
++class UnprocessableError(ApiError):
++    status_code = 422
++
++
++async def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
++    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+diff --git a/src/core/utils.py b/src/core/utils.py
+new file mode 100644
+index 0000000..e142402
+--- /dev/null
++++ b/src/core/utils.py
+@@ -0,0 +1,14 @@
++import uuid
++from datetime import datetime, timezone
++
++
++def utcnow() -> datetime:
++    return datetime.now(timezone.utc)
++
++
++def parse_uuid(raw: str) -> uuid.UUID | None:
++    """Return the UUID for a string, or None if it is not a valid UUID."""
++    try:
++        return uuid.UUID(raw)
++    except (ValueError, TypeError, AttributeError):
++        return None
+diff --git a/src/main.py b/src/main.py
+index a0f8d75..87ef8f2 100644
+--- a/src/main.py
++++ b/src/main.py
+@@ -1,10 +1,11 @@
+-from contextlib import asynccontextmanager
+ from collections.abc import AsyncGenerator
++from contextlib import asynccontextmanager
+ 
+ from fastapi import FastAPI
+ from fastapi.middleware.cors import CORSMiddleware
+ 
+ from src.api.v1.router import v1_router
++from src.core.api_errors import ApiError, api_error_handler
+ from src.core.config import settings
+ from src.core.exceptions import (
+     EmailAlreadyRegisteredError,
+@@ -36,5 +37,6 @@ app.add_middleware(
+ app.add_exception_handler(EmailAlreadyRegisteredError, email_already_registered_handler)  # type: ignore[arg-type]
+ app.add_exception_handler(InvalidCredentialsError, invalid_credentials_handler)  # type: ignore[arg-type]
+ app.add_exception_handler(InactiveAccountError, inactive_account_handler)  # type: ignore[arg-type]
++app.add_exception_handler(ApiError, api_error_handler)  # type: ignore[arg-type]
+ 
+ app.include_router(v1_router)
+diff --git a/src/models/bookmark.py b/src/models/bookmark.py
+new file mode 100644
+index 0000000..c4baced
+--- /dev/null
++++ b/src/models/bookmark.py
+@@ -0,0 +1,147 @@
++import uuid
++from datetime import datetime
++
++from sqlalchemy import (
++    Boolean,
++    DateTime,
++    ForeignKey,
++    Index,
++    Integer,
++    String,
++    Text,
++    text,
++)
++from sqlalchemy.orm import Mapped, mapped_column, relationship
++
++from src.core.utils import utcnow
++from src.db.base import Base
++
++
++class BookmarkFolder(Base):
++    __tablename__ = "bookmark_folders"
++
++    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
++    owner_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
++    )
++    parent_id: Mapped[uuid.UUID | None] = mapped_column(
++        ForeignKey("bookmark_folders.id", ondelete="SET NULL"),
++        nullable=True,
++        index=True,
++    )
++    name: Mapped[str] = mapped_column(String(100), nullable=False)
++    # Casefolded name, used for case-insensitive uniqueness and ordering.
++    name_fold: Mapped[str] = mapped_column(Text, nullable=False)
++    created_at: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True), nullable=False, default=utcnow
++    )
++    updated_at: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
++    )
++
++
++class Bookmark(Base):
++    __tablename__ = "bookmarks"
++    __table_args__ = (
++        # One live (not trashed) bookmark per user and normalised URL.
++        Index(
++            "uq_bookmarks_owner_url_key_live",
++            "owner_id",
++            "url_key",
++            unique=True,
++            sqlite_where=text("deleted_at IS NULL"),
++            postgresql_where=text("deleted_at IS NULL"),
++        ),
++    )
++
++    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
++    owner_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
++    )
++    folder_id: Mapped[uuid.UUID | None] = mapped_column(
++        ForeignKey("bookmark_folders.id", ondelete="SET NULL"),
++        nullable=True,
++        index=True,
++    )
++    url: Mapped[str] = mapped_column(String(2048), nullable=False)
++    # SHA-256 of the normalised URL (see services/bookmark_url.py).
++    url_key: Mapped[str] = mapped_column(String(64), nullable=False)
++    # Lowercased host, used by the site: search term.
++    host: Mapped[str] = mapped_column(Text, nullable=False)
++    title: Mapped[str] = mapped_column(String(200), nullable=False)
++    title_fold: Mapped[str] = mapped_column(Text, nullable=False)
++    notes: Mapped[str | None] = mapped_column(String(2000), nullable=True)
++    notes_fold: Mapped[str] = mapped_column(Text, nullable=False, default="")
++    is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
++    created_at: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True), nullable=False, default=utcnow
++    )
++    updated_at: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
++    )
++    deleted_at: Mapped[datetime | None] = mapped_column(
++        DateTime(timezone=True), nullable=True, default=None
++    )
++
++    tag_links: Mapped[list["BookmarkTag"]] = relationship(
++        order_by="BookmarkTag.position",
++        lazy="selectin",
++        cascade="all, delete-orphan",
++    )
++
++
++class BookmarkTag(Base):
++    __tablename__ = "bookmark_tags"
++    __table_args__ = (Index("ix_bookmark_tags_tag", "tag"),)
++
++    bookmark_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("bookmarks.id", ondelete="CASCADE"), primary_key=True
++    )
++    tag: Mapped[str] = mapped_column(String(30), primary_key=True)
++    position: Mapped[int] = mapped_column(Integer, nullable=False)
++
++
++class BookmarkFolderShare(Base):
++    __tablename__ = "bookmark_folder_shares"
++
++    folder_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("bookmark_folders.id", ondelete="CASCADE"), primary_key=True
++    )
++    user_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
++    )
++    created_at: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True), nullable=False, default=utcnow
++    )
++
++
++class BookmarkSearchSnapshot(Base):
++    """The ordered ids a search returned on its first page.
++
++    Later pages read this list instead of re-running the sort, so a bookmark
++    whose sort key changes mid-paging is still shown exactly once.
++    """
++
++    __tablename__ = "bookmark_search_snapshots"
++
++    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
++    owner_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
++    )
++    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
++    created_at: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True), nullable=False, default=utcnow, index=True
++    )
++
++
++class BookmarkSearchSnapshotItem(Base):
++    __tablename__ = "bookmark_search_snapshot_items"
++
++    snapshot_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("bookmark_search_snapshots.id", ondelete="CASCADE"),
++        primary_key=True,
++    )
++    position: Mapped[int] = mapped_column(Integer, primary_key=True)
++    bookmark_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("bookmarks.id", ondelete="CASCADE"), nullable=False
++    )
+diff --git a/src/schemas/bookmark.py b/src/schemas/bookmark.py
+new file mode 100644
+index 0000000..4307a00
+--- /dev/null
++++ b/src/schemas/bookmark.py
+@@ -0,0 +1,252 @@
++import uuid
++from datetime import datetime
++from typing import Any
++
++from pydantic import BaseModel, Field, field_validator, model_validator
++
++from src.models.bookmark import Bookmark
++from src.services.bookmark_url import validate_url
++
++MAX_TAGS = 10
++MAX_NOTES_LENGTH = 2000
++MAX_FOLDER_NAME_LENGTH = 100
++
++
++def clean_tag(raw: str) -> str:
++    tag = raw.strip().lower()
++    if not 1 <= len(tag) <= 30:
++        raise ValueError("Tags must be 1 to 30 characters")
++    return tag
++
++
++def clean_tags(raw: list[str]) -> list[str]:
++    result: list[str] = []
++    for item in raw:
++        tag = clean_tag(item)
++        if tag not in result:
++            result.append(tag)
++    if len(result) > MAX_TAGS:
++        raise ValueError("A bookmark can have at most 10 tags")
++    return result
++
++
++def clean_title(raw: str) -> str:
++    title = raw.strip()
++    if not 1 <= len(title) <= 200:
++        raise ValueError("Title must be 1 to 200 characters")
++    return title
++
++
++def clean_notes(raw: str) -> str:
++    if len(raw) > MAX_NOTES_LENGTH:
++        raise ValueError("Notes must be at most 2000 characters")
++    return raw
++
++
++def clean_folder_name(raw: str) -> str:
++    name = raw.strip()
++    if not 1 <= len(name) <= MAX_FOLDER_NAME_LENGTH:
++        raise ValueError("Folder name must be 1 to 100 characters")
++    return name
++
++
++class BookmarkCreate(BaseModel):
++    url: str
++    title: str
++    notes: str | None = None
++    tags: list[str] = Field(default_factory=list)
++    folder_id: uuid.UUID | None = None
++
++    @field_validator("url")
++    @classmethod
++    def _url(cls, v: str) -> str:
++        return validate_url(v)
++
++    @field_validator("title")
++    @classmethod
++    def _title(cls, v: str) -> str:
++        return clean_title(v)
++
++    @field_validator("notes")
++    @classmethod
++    def _notes(cls, v: str | None) -> str | None:
++        return None if v is None else clean_notes(v)
++
++    @field_validator("tags")
++    @classmethod
++    def _tags(cls, v: list[str]) -> list[str]:
++        return clean_tags(v)
++
++
++class BookmarkPatch(BaseModel):
++    url: str | None = None
++    title: str | None = None
++    notes: str | None = None
++    tags: list[str] | None = None
++    folder_id: uuid.UUID | None = None
++    is_archived: bool | None = None
++
++    @model_validator(mode="after")
++    def _no_null_for_required(self) -> "BookmarkPatch":
++        for name in ("url", "title", "tags", "is_archived"):
++            if name in self.model_fields_set and getattr(self, name) is None:
++                raise ValueError(f"{name} cannot be null")
++        return self
++
++    @field_validator("url")
++    @classmethod
++    def _url(cls, v: str | None) -> str | None:
++        return None if v is None else validate_url(v)
++
++    @field_validator("title")
++    @classmethod
++    def _title(cls, v: str | None) -> str | None:
++        return None if v is None else clean_title(v)
++
++    @field_validator("notes")
++    @classmethod
++    def _notes(cls, v: str | None) -> str | None:
++        return None if v is None else clean_notes(v)
++
++    @field_validator("tags")
++    @classmethod
++    def _tags(cls, v: list[str] | None) -> list[str] | None:
++        return None if v is None else clean_tags(v)
++
++
++class BookmarkOut(BaseModel):
++    id: uuid.UUID
++    url: str
++    title: str
++    notes: str | None
++    tags: list[str]
++    folder_id: uuid.UUID | None
++    is_archived: bool
++    created_at: datetime
++    updated_at: datetime
++
++
++class TrashedBookmarkOut(BookmarkOut):
++    deleted_at: datetime
++
++
++class BookmarkPage(BaseModel):
++    items: list[BookmarkOut]
++    total: int
++    next_cursor: str | None
++
++
++class TagCount(BaseModel):
++    tag: str
++    count: int
++
++
++class TagRenameRequest(BaseModel):
++    from_: str = Field(alias="from")
++    to: str
++
++    model_config = {"populate_by_name": True}
++
++
++class TagRenameResult(BaseModel):
++    changed: int
++
++
++class ImportRequest(BaseModel):
++    bookmarks: list[Any] = Field(min_length=1, max_length=200)
++
++
++class ImportResult(BaseModel):
++    status: str
++    id: uuid.UUID | None
++
++
++class ImportResponse(BaseModel):
++    created: int
++    results: list[ImportResult]
++
++
++class FolderCreate(BaseModel):
++    name: str
++    parent_id: uuid.UUID | None = None
++
++    @field_validator("name")
++    @classmethod
++    def _name(cls, v: str) -> str:
++        return clean_folder_name(v)
++
++
++class FolderPatch(BaseModel):
++    name: str | None = None
++    parent_id: uuid.UUID | None = None
++
++    @model_validator(mode="after")
++    def _name_not_null(self) -> "FolderPatch":
++        if "name" in self.model_fields_set and self.name is None:
++            raise ValueError("name cannot be null")
++        return self
++
++    @field_validator("name")
++    @classmethod
++    def _name(cls, v: str | None) -> str | None:
++        return None if v is None else clean_folder_name(v)
++
++
++class FolderOut(BaseModel):
++    id: uuid.UUID
++    name: str
++    parent_id: uuid.UUID | None
++
++
++class FolderNode(FolderOut):
++    count: int
++    total_count: int
++    children: list["FolderNode"]
++
++
++class ShareCreate(BaseModel):
++    # Only the shape is checked here. A well-formed address that is not
++    # registered (even one EmailStr would reject, such as a .test domain) is
++    # a 404 from the service, not a validation error.
++    email: str
++
++    @field_validator("email")
++    @classmethod
++    def _email(cls, v: str) -> str:
++        local, sep, domain = v.strip().partition("@")
++        if not sep or not local or not domain or "@" in domain:
++            raise ValueError("Invalid email address")
++        if any(ch.isspace() for ch in v.strip()):
++            raise ValueError("Invalid email address")
++        return v.strip()
++
++
++class ShareOut(BaseModel):
++    user_id: uuid.UUID
++    email: str
++
++
++class SharedFolderOut(BaseModel):
++    id: uuid.UUID
++    name: str
++    owner_email: str
++
++
++def bookmark_out(bookmark: Bookmark) -> BookmarkOut:
++    return BookmarkOut(
++        id=bookmark.id,
++        url=bookmark.url,
++        title=bookmark.title,
++        notes=bookmark.notes,
++        tags=[link.tag for link in bookmark.tag_links],
++        folder_id=bookmark.folder_id,
++        is_archived=bookmark.is_archived,
++        created_at=bookmark.created_at,
++        updated_at=bookmark.updated_at,
++    )
++
++
++def trashed_bookmark_out(bookmark: Bookmark) -> TrashedBookmarkOut:
++    base = bookmark_out(bookmark).model_dump()
++    assert bookmark.deleted_at is not None
++    return TrashedBookmarkOut(**base, deleted_at=bookmark.deleted_at)
+diff --git a/src/services/bookmark_folders.py b/src/services/bookmark_folders.py
+new file mode 100644
+index 0000000..80328e8
+--- /dev/null
++++ b/src/services/bookmark_folders.py
+@@ -0,0 +1,308 @@
++import uuid
++from collections.abc import Iterable
++from dataclasses import dataclass
++
++from sqlalchemy import delete, func, select, update
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.core.api_errors import (
++    ConflictError,
++    ForbiddenError,
++    NotFoundError,
++    UnprocessableError,
++)
++from src.core.utils import parse_uuid, utcnow
++from src.models.bookmark import Bookmark, BookmarkFolder, BookmarkFolderShare
++from src.models.user import User
++from src.schemas.bookmark import FolderCreate, FolderNode, FolderPatch
++
++MAX_FOLDER_DEPTH = 5
++
++
++class FolderTree:
++    """All folders of one owner, indexed for tree queries."""
++
++    def __init__(self, folders: Iterable[BookmarkFolder]) -> None:
++        self._by_id: dict[uuid.UUID, BookmarkFolder] = {f.id: f for f in folders}
++        self._children: dict[uuid.UUID | None, list[BookmarkFolder]] = {}
++        for folder in self._by_id.values():
++            self._children.setdefault(folder.parent_id, []).append(folder)
++
++    def get(self, folder_id: uuid.UUID) -> BookmarkFolder | None:
++        return self._by_id.get(folder_id)
++
++    def children(self, parent_id: uuid.UUID | None) -> list[BookmarkFolder]:
++        return self._children.get(parent_id, [])
++
++    def ancestors_and_self(self, folder_id: uuid.UUID) -> list[uuid.UUID]:
++        chain: list[uuid.UUID] = []
++        current: uuid.UUID | None = folder_id
++        while current is not None and current not in chain:
++            folder = self._by_id.get(current)
++            if folder is None:
++                break
++            chain.append(current)
++            current = folder.parent_id
++        return chain
++
++    def depth(self, folder_id: uuid.UUID) -> int:
++        """Level of a folder; a top-level folder is level 1."""
++        return len(self.ancestors_and_self(folder_id))
++
++    def subtree(self, folder_id: uuid.UUID) -> set[uuid.UUID]:
++        """The folder and every folder below it."""
++        result: set[uuid.UUID] = set()
++        stack = [folder_id]
++        while stack:
++            current = stack.pop()
++            if current in result:
++                continue
++            result.add(current)
++            stack.extend(child.id for child in self.children(current))
++        return result
++
++    def height(self, folder_id: uuid.UUID) -> int:
++        """Number of levels from the folder down to its deepest folder."""
++        return 1 + max(
++            (self.height(child.id) for child in self.children(folder_id)), default=0
++        )
++
++    def name_taken(
++        self,
++        parent_id: uuid.UUID | None,
++        name_fold: str,
++        exclude_id: uuid.UUID | None = None,
++    ) -> bool:
++        return any(
++            child.name_fold == name_fold and child.id != exclude_id
++            for child in self.children(parent_id)
++        )
++
++
++async def load_tree(session: AsyncSession, owner_id: uuid.UUID) -> FolderTree:
++    result = await session.scalars(
++        select(BookmarkFolder).where(BookmarkFolder.owner_id == owner_id)
++    )
++    return FolderTree(result.all())
++
++
++@dataclass(frozen=True)
++class FolderAccess:
++    folder: BookmarkFolder
++    is_owner: bool
++
++
++async def folder_access(
++    session: AsyncSession, user_id: uuid.UUID, folder_id: uuid.UUID
++) -> FolderAccess | None:
++    """Return the folder if the user owns it or it is under a shared folder."""
++    folder = await session.get(BookmarkFolder, folder_id)
++    if folder is None:
++        return None
++    if folder.owner_id == user_id:
++        return FolderAccess(folder, is_owner=True)
++    shared_roots = set(
++        await session.scalars(
++            select(BookmarkFolderShare.folder_id).where(
++                BookmarkFolderShare.user_id == user_id
++            )
++        )
++    )
++    if not shared_roots:
++        return None
++    tree = await load_tree(session, folder.owner_id)
++    if any(fid in shared_roots for fid in tree.ancestors_and_self(folder_id)):
++        return FolderAccess(folder, is_owner=False)
++    return None
++
++
++async def _folder_for_write(
++    session: AsyncSession, user: User, raw_id: str
++) -> BookmarkFolder:
++    fid = parse_uuid(raw_id)
++    access = await folder_access(session, user.id, fid) if fid else None
++    if access is None:
++        raise NotFoundError("Folder not found")
++    if not access.is_owner:
++        raise ForbiddenError("Only the folder owner can change this folder")
++    return access.folder
++
++
++async def create_folder(
++    session: AsyncSession, owner: User, data: FolderCreate
++) -> BookmarkFolder:
++    tree = await load_tree(session, owner.id)
++    parent_id = data.parent_id
++    if parent_id is not None and tree.get(parent_id) is None:
++        raise UnprocessableError("Parent folder not found")
++    depth = tree.depth(parent_id) + 1 if parent_id is not None else 1
++    if depth > MAX_FOLDER_DEPTH:
++        raise ConflictError("Folders can be nested at most 5 deep")
++    name_fold = data.name.casefold()
++    if tree.name_taken(parent_id, name_fold):
++        raise ConflictError("A folder with this name already exists here")
++    now = utcnow()
++    folder = BookmarkFolder(
++        id=uuid.uuid4(),
++        owner_id=owner.id,
++        parent_id=parent_id,
++        name=data.name,
++        name_fold=name_fold,
++        created_at=now,
++        updated_at=now,
++    )
++    session.add(folder)
++    await session.commit()
++    return folder
++
++
++async def update_folder(
++    session: AsyncSession, user: User, raw_id: str, data: FolderPatch
++) -> BookmarkFolder:
++    folder = await _folder_for_write(session, user, raw_id)
++    tree = await load_tree(session, user.id)
++    fields = data.model_fields_set
++
++    new_name = folder.name if data.name is None else data.name
++    if "parent_id" in fields:
++        new_parent_id = data.parent_id
++        if new_parent_id is not None and tree.get(new_parent_id) is None:
++            raise UnprocessableError("Parent folder not found")
++    else:
++        new_parent_id = folder.parent_id
++
++    if new_parent_id is not None and new_parent_id in tree.subtree(folder.id):
++        raise ConflictError("A folder cannot be moved into itself or a folder below it")
++    if new_parent_id != folder.parent_id:
++        new_depth = tree.depth(new_parent_id) + 1 if new_parent_id is not None else 1
++        if new_depth + tree.height(folder.id) - 1 > MAX_FOLDER_DEPTH:
++            raise ConflictError("Folders can be nested at most 5 deep")
++
++    name_fold = new_name.casefold()
++    if tree.name_taken(new_parent_id, name_fold, exclude_id=folder.id):
++        raise ConflictError("A folder with this name already exists here")
++
++    folder.name = new_name
++    folder.name_fold = name_fold
++    folder.parent_id = new_parent_id
++    folder.updated_at = utcnow()
++    await session.commit()
++    return folder
++
++
++async def delete_folder(session: AsyncSession, user: User, raw_id: str) -> None:
++    """Delete one folder; its folders and bookmarks move up to its parent."""
++    folder = await _folder_for_write(session, user, raw_id)
++    tree = await load_tree(session, user.id)
++    parent_id = folder.parent_id
++
++    sibling_names = {
++        child.name_fold for child in tree.children(parent_id) if child.id != folder.id
++    }
++    if any(child.name_fold in sibling_names for child in tree.children(folder.id)):
++        raise ConflictError("Moving the subfolders up would duplicate a folder name")
++
++    await session.execute(
++        update(BookmarkFolder)
++        .where(BookmarkFolder.parent_id == folder.id)
++        .values(parent_id=parent_id)
++    )
++    await session.execute(
++        update(Bookmark)
++        .where(Bookmark.folder_id == folder.id)
++        .values(folder_id=parent_id)
++    )
++    await session.execute(
++        delete(BookmarkFolderShare).where(BookmarkFolderShare.folder_id == folder.id)
++    )
++    await session.execute(delete(BookmarkFolder).where(BookmarkFolder.id == folder.id))
++    await session.commit()
++
++
++async def folder_tree(session: AsyncSession, owner_id: uuid.UUID) -> list[FolderNode]:
++    tree = await load_tree(session, owner_id)
++    rows = await session.execute(
++        select(Bookmark.folder_id, func.count())
++        .where(
++            Bookmark.owner_id == owner_id,
++            Bookmark.is_archived.is_(False),
++            Bookmark.deleted_at.is_(None),
++            Bookmark.folder_id.is_not(None),
++        )
++        .group_by(Bookmark.folder_id)
++    )
++    counts = {folder_id: total for folder_id, total in rows.all()}
++
++    def build(parent_id: uuid.UUID | None) -> list[FolderNode]:
++        nodes: list[FolderNode] = []
++        for folder in sorted(
++            tree.children(parent_id), key=lambda f: (f.name_fold, f.id)
++        ):
++            children = build(folder.id)
++            direct = counts.get(folder.id, 0)
++            nodes.append(
++                FolderNode(
++                    id=folder.id,
++                    name=folder.name,
++                    parent_id=folder.parent_id,
++                    count=direct,
++                    total_count=direct + sum(c.total_count for c in children),
++                    children=children,
++                )
++            )
++        return nodes
++
++    return build(None)
++
++
++async def share_folder(
++    session: AsyncSession, user: User, raw_id: str, email: str
++) -> User:
++    folder = await _folder_for_write(session, user, raw_id)
++    # Registration stores emails lowercased, so compare against the lowercased
++    # input. SQL lower() would only fold ASCII letters on SQLite.
++    target = await session.scalar(select(User).where(User.email == email.lower()))
++    if target is None:
++        raise NotFoundError("User not found")
++    if target.id == user.id:
++        raise UnprocessableError("You cannot share a folder with yourself")
++    existing = await session.get(BookmarkFolderShare, (folder.id, target.id))
++    if existing is not None:
++        raise ConflictError("Folder is already shared with this user")
++    session.add(
++        BookmarkFolderShare(folder_id=folder.id, user_id=target.id, created_at=utcnow())
++    )
++    await session.commit()
++    return target
++
++
++async def unshare_folder(
++    session: AsyncSession, user: User, raw_id: str, raw_user_id: str
++) -> None:
++    folder = await _folder_for_write(session, user, raw_id)
++    target_id = parse_uuid(raw_user_id)
++    share = (
++        await session.get(BookmarkFolderShare, (folder.id, target_id))
++        if target_id is not None
++        else None
++    )
++    if share is None:
++        raise NotFoundError("Share not found")
++    await session.delete(share)
++    await session.commit()
++
++
++async def shared_with_user(
++    session: AsyncSession, user: User
++) -> list[tuple[uuid.UUID, str, str]]:
++    """Folders shared directly with the user, as (id, name, owner email)."""
++    rows = await session.execute(
++        select(
++            BookmarkFolder.id, BookmarkFolder.name, BookmarkFolder.name_fold, User.email
++        )
++        .join(BookmarkFolderShare, BookmarkFolderShare.folder_id == BookmarkFolder.id)
++        .join(User, User.id == BookmarkFolder.owner_id)
++        .where(BookmarkFolderShare.user_id == user.id)
++    )
++    ordered = sorted(rows.all(), key=lambda r: (r.name_fold, r.id))
++    return [(r.id, r.name, r.email) for r in ordered]
+diff --git a/src/services/bookmark_search.py b/src/services/bookmark_search.py
+new file mode 100644
+index 0000000..0d725f4
+--- /dev/null
++++ b/src/services/bookmark_search.py
+@@ -0,0 +1,165 @@
++"""The bookmark search language: parsing, SQL building and snapshot cursors.
++
++Grammar (informal):
++  q        := group (group)*           groups are ANDed
++  group    := term ("OR" term)*        OR binds tighter than whitespace
++  term     := ["-"] (word | "tag:" value | "site:" value)
++  value    := word-or-"quoted phrase"
++"""
++
++import base64
++import binascii
++import hashlib
++import json
++import uuid
++from dataclasses import dataclass
++from typing import Any, Literal
++
++from sqlalchemy import ColumnElement, and_, not_, or_, select
++
++from src.core.api_errors import UnprocessableError
++from src.models.bookmark import Bookmark, BookmarkTag
++
++SortName = Literal["newest", "oldest", "title"]
++
++
++@dataclass(frozen=True)
++class SearchTerm:
++    kind: Literal["word", "tag", "site"]
++    value: str
++    negated: bool = False
++
++
++def _make_term(kind: str, value: str, negated: bool) -> SearchTerm:
++    if kind == "word":
++        if value == "":
++            raise UnprocessableError("Empty search term")
++        return SearchTerm("word", value.casefold(), negated)
++    cleaned = value.strip().lower()
++    if cleaned == "":
++        raise UnprocessableError(f"Empty {kind}: search term")
++    return SearchTerm(kind, cleaned, negated)  # type: ignore[arg-type]
++
++
++def parse_query(q: str) -> list[list[SearchTerm]]:
++    """Parse a q string into AND-ed groups of OR-ed terms. Empty q gives []."""
++    tokens: list[SearchTerm | None] = []  # None stands for the OR operator
++    i, n = 0, len(q)
++    while True:
++        while i < n and q[i].isspace():
++            i += 1
++        if i >= n:
++            break
++        if q.startswith("OR", i) and (i + 2 == n or q[i + 2].isspace()):
++            tokens.append(None)
++            i += 2
++            continue
++        negated = False
++        if q[i] == "-":
++            negated = True
++            i += 1
++        kind = "word"
++        if q.startswith("tag:", i):
++            kind, i = "tag", i + 4
++        elif q.startswith("site:", i):
++            kind, i = "site", i + 5
++        if i < n and q[i] == '"':
++            end = q.find('"', i + 1)
++            if end == -1:
++                raise UnprocessableError("Unclosed quote in search")
++            value = q[i + 1 : end]
++            i = end + 1
++        else:
++            end = i
++            while end < n and not q[end].isspace():
++                end += 1
++            value = q[i:end]
++            i = end
++        tokens.append(_make_term(kind, value, negated))
++
++    groups: list[list[SearchTerm]] = []
++    current: list[SearchTerm] = []
++    pending_or = False
++    for token in tokens:
++        if token is None:
++            if pending_or or not current:
++                raise UnprocessableError("OR needs a term on both sides")
++            pending_or = True
++        elif pending_or:
++            current.append(token)
++            pending_or = False
++        else:
++            if current:
++                groups.append(current)
++            current = [token]
++    if pending_or:
++        raise UnprocessableError("OR needs a term on both sides")
++    if current:
++        groups.append(current)
++    return groups
++
++
++def _term_clause(term: SearchTerm) -> ColumnElement[bool]:
++    clause: ColumnElement[bool]
++    if term.kind == "word":
++        clause = or_(
++            Bookmark.title_fold.contains(term.value, autoescape=True),
++            Bookmark.notes_fold.contains(term.value, autoescape=True),
++        )
++    elif term.kind == "tag":
++        clause = Bookmark.id.in_(
++            select(BookmarkTag.bookmark_id).where(BookmarkTag.tag == term.value)
++        )
++    else:
++        clause = or_(
++            Bookmark.host == term.value,
++            Bookmark.host.endswith("." + term.value, autoescape=True),
++        )
++    return not_(clause) if term.negated else clause
++
++
++def search_clause(groups: list[list[SearchTerm]]) -> ColumnElement[bool] | None:
++    if not groups:
++        return None
++    return and_(*(or_(*(_term_clause(t) for t in group)) for group in groups))
++
++
++# Sort keys as (attribute name, descending). The last key is always the id,
++# which makes the order total so keyset pagination is exact.
++SORT_KEYS: dict[SortName, list[tuple[str, bool]]] = {
++    "newest": [("created_at", True), ("id", True)],
++    "oldest": [("created_at", False), ("id", False)],
++    "title": [("title_fold", False), ("created_at", True), ("id", True)],
++}
++
++
++def order_by_clauses(sort: SortName) -> list[Any]:
++    return [
++        getattr(Bookmark, name).desc() if desc else getattr(Bookmark, name).asc()
++        for name, desc in SORT_KEYS[sort]
++    ]
++
++
++def fingerprint(params: dict[str, Any]) -> str:
++    """Identify the filters a cursor was made with."""
++    return hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()
++
++
++def encode_cursor(snapshot_id: uuid.UUID, position: int) -> str:
++    """A cursor names a search snapshot and the position of the last row shown."""
++    raw = json.dumps({"s": str(snapshot_id), "p": position}, separators=(",", ":"))
++    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
++
++
++def decode_cursor(cursor: str) -> tuple[uuid.UUID, int]:
++    try:
++        padded = cursor + "=" * (-len(cursor) % 4)
++        payload = json.loads(base64.urlsafe_b64decode(padded.encode()))
++        position = payload["p"]
++        if not isinstance(position, int) or isinstance(position, bool):
++            raise ValueError("bad cursor position")
++        if position < -1:
++            raise ValueError("bad cursor position")
++        return uuid.UUID(payload["s"]), position
++    except (ValueError, KeyError, TypeError, AttributeError, binascii.Error) as exc:
++        raise UnprocessableError("Invalid cursor for this query") from exc
+diff --git a/src/services/bookmark_url.py b/src/services/bookmark_url.py
+new file mode 100644
+index 0000000..2e49c37
+--- /dev/null
++++ b/src/services/bookmark_url.py
+@@ -0,0 +1,62 @@
++import hashlib
++from urllib.parse import urlsplit, urlunsplit
++
++MAX_URL_LENGTH = 2048
++DEFAULT_PORTS = {"http": 80, "https": 443}
++
++
++def _split(url: str) -> tuple[str, str, int | None, str, str]:
++    """Validate a URL and return (scheme, host, port, path, query) parts.
++
++    Raises ValueError if the URL is not an http(s) URL with a host.
++    """
++    try:
++        parts = urlsplit(url)
++        port = parts.port
++    except ValueError as exc:
++        raise ValueError("Invalid URL") from exc
++    scheme = parts.scheme.lower()
++    if scheme not in DEFAULT_PORTS:
++        raise ValueError("URL must use http or https")
++    host = parts.hostname
++    if not host:
++        raise ValueError("URL must have a host")
++    return scheme, host, port, parts.path, parts.query
++
++
++def validate_url(raw: str) -> str:
++    """Strip surrounding whitespace and check the URL; return the stored form."""
++    url = raw.strip()
++    if len(url) > MAX_URL_LENGTH:
++        raise ValueError("URL must be at most 2048 characters")
++    _split(url)
++    return url
++
++
++def normalized_url(url: str) -> str:
++    """Return the canonical form used for duplicate detection.
++
++    Scheme and host are lowercased, the default port is dropped, the fragment
++    is removed and one trailing slash is removed from the path. Path and query
++    are kept as they are.
++    """
++    parts = urlsplit(url)
++    scheme, host, port, path, query = _split(url)
++    if ":" in host:  # IPv6 literal
++        host = f"[{host}]"
++    if port is not None and port != DEFAULT_PORTS[scheme]:
++        host = f"{host}:{port}"
++    userinfo, at, _ = parts.netloc.rpartition("@")
++    netloc = f"{userinfo}{at}{host}"
++    if path.endswith("/"):
++        path = path[:-1]
++    return urlunsplit((scheme, netloc, path, query, ""))
++
++
++def url_key(url: str) -> str:
++    return hashlib.sha256(normalized_url(url).encode("utf-8")).hexdigest()
++
++
++def url_host(url: str) -> str:
++    _, host, _, _, _ = _split(url)
++    return host
+diff --git a/src/services/bookmarks.py b/src/services/bookmarks.py
+new file mode 100644
+index 0000000..e9f571d
+--- /dev/null
++++ b/src/services/bookmarks.py
+@@ -0,0 +1,479 @@
++import uuid
++from datetime import timedelta
++from typing import Any
++
++from pydantic import ValidationError
++from sqlalchemy import and_, delete, func, insert, select, update
++from sqlalchemy.exc import IntegrityError
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.core.api_errors import (
++    ApiError,
++    ConflictError,
++    ForbiddenError,
++    NotFoundError,
++    UnprocessableError,
++)
++from src.core.utils import parse_uuid, utcnow
++from src.models.bookmark import (
++    Bookmark,
++    BookmarkFolder,
++    BookmarkSearchSnapshot,
++    BookmarkSearchSnapshotItem,
++    BookmarkTag,
++)
++from src.models.user import User
++from src.schemas.bookmark import (
++    BookmarkCreate,
++    BookmarkPatch,
++    TagCount,
++    clean_tag,
++)
++from src.services.bookmark_folders import FolderTree, folder_access, load_tree
++from src.services.bookmark_search import (
++    SortName,
++    decode_cursor,
++    encode_cursor,
++    fingerprint,
++    order_by_clauses,
++    parse_query,
++    search_clause,
++)
++from src.services.bookmark_url import url_host, url_key
++
++
++class DuplicateBookmarkError(ConflictError):
++    def __init__(self, existing_id: uuid.UUID) -> None:
++        super().__init__("A bookmark for this URL already exists")
++        self.existing_id = existing_id
++
++
++def _fold(text: str) -> str:
++    return text.casefold()
++
++
++async def _live_id_for_key(
++    session: AsyncSession,
++    owner_id: uuid.UUID,
++    key: str,
++    exclude_id: uuid.UUID | None = None,
++) -> uuid.UUID | None:
++    stmt = select(Bookmark.id).where(
++        Bookmark.owner_id == owner_id,
++        Bookmark.url_key == key,
++        Bookmark.deleted_at.is_(None),
++    )
++    if exclude_id is not None:
++        stmt = stmt.where(Bookmark.id != exclude_id)
++    found: uuid.UUID | None = await session.scalar(stmt)
++    return found
++
++
++async def _commit(session: AsyncSession, owner_id: uuid.UUID, key: str) -> None:
++    """Commit; turn a unique-URL violation (e.g. a concurrent insert) into a 409."""
++    try:
++        await session.commit()
++    except IntegrityError as exc:
++        await session.rollback()
++        existing = await _live_id_for_key(session, owner_id, key)
++        if existing is None:
++            raise
++        raise DuplicateBookmarkError(existing) from exc
++
++
++async def _require_own_folder(
++    session: AsyncSession, owner_id: uuid.UUID, folder_id: uuid.UUID
++) -> None:
++    folder = await session.get(BookmarkFolder, folder_id)
++    if folder is None or folder.owner_id != owner_id:
++        raise UnprocessableError("Folder not found")
++
++
++async def _reload(session: AsyncSession, bookmark_id: uuid.UUID) -> Bookmark:
++    result = await session.execute(
++        select(Bookmark)
++        .where(Bookmark.id == bookmark_id)
++        .execution_options(populate_existing=True)
++    )
++    return result.scalar_one()
++
++
++def _build_tag_links(tags: list[str]) -> list[BookmarkTag]:
++    return [BookmarkTag(tag=tag, position=i) for i, tag in enumerate(tags)]
++
++
++async def create_bookmark(
++    session: AsyncSession, owner: User, data: BookmarkCreate
++) -> Bookmark:
++    if data.folder_id is not None:
++        await _require_own_folder(session, owner.id, data.folder_id)
++    key = url_key(data.url)
++    existing = await _live_id_for_key(session, owner.id, key)
++    if existing is not None:
++        raise DuplicateBookmarkError(existing)
++    now = utcnow()
++    bookmark = Bookmark(
++        id=uuid.uuid4(),
++        owner_id=owner.id,
++        folder_id=data.folder_id,
++        url=data.url,
++        url_key=key,
++        host=url_host(data.url),
++        title=data.title,
++        title_fold=_fold(data.title),
++        notes=data.notes,
++        notes_fold=_fold(data.notes or ""),
++        is_archived=False,
++        created_at=now,
++        updated_at=now,
++        deleted_at=None,
++        tag_links=_build_tag_links(data.tags),
++    )
++    session.add(bookmark)
++    await _commit(session, owner.id, key)
++    return await _reload(session, bookmark.id)
++
++
++async def _load_live(session: AsyncSession, raw_id: str) -> Bookmark | None:
++    bid = parse_uuid(raw_id)
++    if bid is None:
++        return None
++    found: Bookmark | None = await session.scalar(
++        select(Bookmark).where(Bookmark.id == bid, Bookmark.deleted_at.is_(None))
++    )
++    return found
++
++
++async def get_visible_bookmark(
++    session: AsyncSession, user: User, raw_id: str
++) -> tuple[Bookmark, bool]:
++    """Return (bookmark, is_owner). Anything the user may not see is a 404."""
++    bookmark = await _load_live(session, raw_id)
++    if bookmark is None:
++        raise NotFoundError("Bookmark not found")
++    if bookmark.owner_id == user.id:
++        return bookmark, True
++    if bookmark.folder_id is None:
++        raise NotFoundError("Bookmark not found")
++    if await folder_access(session, user.id, bookmark.folder_id) is None:
++        raise NotFoundError("Bookmark not found")
++    return bookmark, False
++
++
++async def get_owned_bookmark(
++    session: AsyncSession, user: User, raw_id: str
++) -> Bookmark:
++    bookmark, is_owner = await get_visible_bookmark(session, user, raw_id)
++    if not is_owner:
++        raise ForbiddenError("Bookmarks in shared folders are read-only")
++    return bookmark
++
++
++async def _get_trashed_owned(
++    session: AsyncSession, user: User, raw_id: str
++) -> Bookmark:
++    bid = parse_uuid(raw_id)
++    bookmark = None
++    if bid is not None:
++        bookmark = await session.scalar(
++            select(Bookmark).where(
++                Bookmark.id == bid,
++                Bookmark.owner_id == user.id,
++                Bookmark.deleted_at.is_not(None),
++            )
++        )
++    if bookmark is None:
++        raise NotFoundError("Bookmark not found")
++    return bookmark
++
++
++async def update_bookmark(
++    session: AsyncSession, user: User, raw_id: str, data: BookmarkPatch
++) -> Bookmark:
++    bookmark = await get_owned_bookmark(session, user, raw_id)
++    fields = data.model_fields_set
++
++    if "folder_id" in fields and data.folder_id is not None:
++        await _require_own_folder(session, user.id, data.folder_id)
++    key = bookmark.url_key
++    if "url" in fields and data.url is not None:
++        key = url_key(data.url)
++        if key != bookmark.url_key:
++            existing = await _live_id_for_key(session, user.id, key, bookmark.id)
++            if existing is not None:
++                raise DuplicateBookmarkError(existing)
++        bookmark.url = data.url
++        bookmark.url_key = key
++        bookmark.host = url_host(data.url)
++    if "title" in fields and data.title is not None:
++        bookmark.title = data.title
++        bookmark.title_fold = _fold(data.title)
++    if "notes" in fields:
++        bookmark.notes = data.notes
++        bookmark.notes_fold = _fold(data.notes or "")
++    if "folder_id" in fields:
++        bookmark.folder_id = data.folder_id
++    if "is_archived" in fields and data.is_archived is not None:
++        bookmark.is_archived = data.is_archived
++    if "tags" in fields and data.tags is not None:
++        bookmark.tag_links.clear()
++        await session.flush()
++        bookmark.tag_links = _build_tag_links(data.tags)
++
++    bookmark.updated_at = utcnow()
++    await _commit(session, user.id, key)
++    return await _reload(session, bookmark.id)
++
++
++async def trash_bookmark(session: AsyncSession, user: User, raw_id: str) -> None:
++    bookmark = await get_owned_bookmark(session, user, raw_id)
++    now = utcnow()
++    bookmark.deleted_at = now
++    bookmark.updated_at = now
++    await session.commit()
++
++
++async def list_trash(session: AsyncSession, user: User) -> list[Bookmark]:
++    result = await session.scalars(
++        select(Bookmark)
++        .where(Bookmark.owner_id == user.id, Bookmark.deleted_at.is_not(None))
++        .order_by(Bookmark.deleted_at.desc(), Bookmark.id.desc())
++    )
++    return list(result.all())
++
++
++async def restore_bookmark(session: AsyncSession, user: User, raw_id: str) -> Bookmark:
++    bookmark = await _get_trashed_owned(session, user, raw_id)
++    existing = await _live_id_for_key(session, user.id, bookmark.url_key, bookmark.id)
++    if existing is not None:
++        raise DuplicateBookmarkError(existing)
++    bookmark.deleted_at = None
++    bookmark.updated_at = utcnow()
++    await _commit(session, user.id, bookmark.url_key)
++    return await _reload(session, bookmark.id)
++
++
++async def purge_bookmark(session: AsyncSession, user: User, raw_id: str) -> None:
++    bookmark = await _get_trashed_owned(session, user, raw_id)
++    await session.delete(bookmark)
++    await session.commit()
++
++
++async def list_bookmarks(
++    session: AsyncSession,
++    user: User,
++    *,
++    folder: str | None,
++    deep: bool,
++    archived: str,
++    q: str,
++    sort: SortName,
++    limit: int,
++    cursor: str | None,
++) -> tuple[list[Bookmark], int, str | None]:
++    owner_id = user.id
++    folder_clause: Any = None
++    if folder == "none":
++        folder_clause = Bookmark.folder_id.is_(None)
++    elif folder is not None:
++        fid = parse_uuid(folder)
++        access = await folder_access(session, user.id, fid) if fid else None
++        if access is None:
++            raise NotFoundError("Folder not found")
++        owner_id = access.folder.owner_id
++        if deep:
++            tree: FolderTree = await load_tree(session, owner_id)
++            folder_ids = tree.subtree(access.folder.id)
++        else:
++            folder_ids = {access.folder.id}
++        folder_clause = Bookmark.folder_id.in_(list(folder_ids))
++
++    conditions: list[Any] = [
++        Bookmark.owner_id == owner_id,
++        Bookmark.deleted_at.is_(None),
++    ]
++    if archived == "false":
++        conditions.append(Bookmark.is_archived.is_(False))
++    elif archived == "true":
++        conditions.append(Bookmark.is_archived.is_(True))
++    if folder_clause is not None:
++        conditions.append(folder_clause)
++    search = search_clause(parse_query(q))
++    if search is not None:
++        conditions.append(search)
++    base = and_(*conditions)
++
++    fp = fingerprint(
++        {"folder": folder, "deep": deep, "archived": archived, "q": q, "sort": sort}
++    )
++    total = await session.scalar(select(func.count()).select_from(Bookmark).where(base))
++
++    if cursor is None:
++        snapshot_id = await _create_snapshot(session, user.id, fp, base, sort)
++        after = -1
++    else:
++        snapshot_id, after = decode_cursor(cursor)
++        snapshot = await session.get(BookmarkSearchSnapshot, snapshot_id)
++        if (
++            snapshot is None
++            or snapshot.owner_id != user.id
++            or snapshot.fingerprint != fp
++        ):
++            raise UnprocessableError("Invalid cursor for this query")
++
++    # Rows come from the snapshot, in the order it recorded. Each one is
++    # checked against the current filters, so a bookmark that stopped matching
++    # (or was trashed) drops out, and one that still matches is never skipped.
++    stmt = (
++        select(Bookmark, BookmarkSearchSnapshotItem.position)
++        .join(
++            BookmarkSearchSnapshotItem,
++            BookmarkSearchSnapshotItem.bookmark_id == Bookmark.id,
++        )
++        .where(
++            BookmarkSearchSnapshotItem.snapshot_id == snapshot_id,
++            BookmarkSearchSnapshotItem.position > after,
++            base,
++        )
++        .order_by(BookmarkSearchSnapshotItem.position)
++        .limit(limit + 1)
++    )
++    rows = (await session.execute(stmt)).all()
++    has_more = len(rows) > limit
++    page = rows[:limit]
++    bookmarks = [row[0] for row in page]
++    next_cursor = encode_cursor(snapshot_id, page[-1][1]) if has_more else None
++    return bookmarks, int(total or 0), next_cursor
++
++
++SNAPSHOT_TTL = timedelta(hours=24)
++
++
++async def _create_snapshot(
++    session: AsyncSession,
++    owner_id: uuid.UUID,
++    fp: str,
++    base: Any,
++    sort: SortName,
++) -> uuid.UUID:
++    """Record the ids a search matches now, in sort order, for later pages."""
++    now = utcnow()
++    expired = select(BookmarkSearchSnapshot.id).where(
++        BookmarkSearchSnapshot.created_at < now - SNAPSHOT_TTL
++    )
++    await session.execute(
++        delete(BookmarkSearchSnapshotItem).where(
++            BookmarkSearchSnapshotItem.snapshot_id.in_(expired)
++        )
++    )
++    await session.execute(
++        delete(BookmarkSearchSnapshot).where(
++            BookmarkSearchSnapshot.created_at < now - SNAPSHOT_TTL
++        )
++    )
++
++    ids = list(
++        (
++            await session.scalars(
++                select(Bookmark.id).where(base).order_by(*order_by_clauses(sort))
++            )
++        ).all()
++    )
++    snapshot_id = uuid.uuid4()
++    session.add(
++        BookmarkSearchSnapshot(
++            id=snapshot_id, owner_id=owner_id, fingerprint=fp, created_at=now
++        )
++    )
++    await session.flush()
++    if ids:
++        await session.execute(
++            insert(BookmarkSearchSnapshotItem),
++            [
++                {"snapshot_id": snapshot_id, "position": i, "bookmark_id": bid}
++                for i, bid in enumerate(ids)
++            ],
++        )
++    await session.commit()
++    return snapshot_id
++
++
++async def list_tags(session: AsyncSession, user: User) -> list[TagCount]:
++    rows = await session.execute(
++        select(BookmarkTag.tag, func.count())
++        .join(Bookmark, Bookmark.id == BookmarkTag.bookmark_id)
++        .where(
++            Bookmark.owner_id == user.id,
++            Bookmark.is_archived.is_(False),
++            Bookmark.deleted_at.is_(None),
++        )
++        .group_by(BookmarkTag.tag)
++    )
++    counts = [TagCount(tag=tag, count=count) for tag, count in rows.all()]
++    counts.sort(key=lambda t: (-t.count, t.tag))
++    return counts
++
++
++async def rename_tag(
++    session: AsyncSession, user: User, from_raw: str, to_raw: str
++) -> int:
++    try:
++        source = clean_tag(from_raw)
++        target = clean_tag(to_raw)
++    except ValueError as exc:
++        raise UnprocessableError(str(exc)) from exc
++    if source == target:
++        raise UnprocessableError("The new tag must differ from the old one")
++
++    owned_ids = select(Bookmark.id).where(Bookmark.owner_id == user.id)
++    rows = await session.execute(
++        select(BookmarkTag.bookmark_id, BookmarkTag.tag, BookmarkTag.position).where(
++            BookmarkTag.tag.in_([source, target]),
++            BookmarkTag.bookmark_id.in_(owned_ids),
++        )
++    )
++    positions: dict[uuid.UUID, dict[str, int]] = {}
++    for bookmark_id, tag, position in rows.all():
++        positions.setdefault(bookmark_id, {})[tag] = position
++
++    affected = [bid for bid, tags in positions.items() if source in tags]
++    if not affected:
++        raise NotFoundError("Tag not found")
++
++    now = utcnow()
++    for bid in affected:
++        tags = positions[bid]
++        new_position = min(tags[source], tags.get(target, tags[source]))
++        if target in tags:
++            await session.execute(
++                delete(BookmarkTag).where(
++                    BookmarkTag.bookmark_id == bid, BookmarkTag.tag == target
++                )
++            )
++        await session.execute(
++            update(BookmarkTag)
++            .where(BookmarkTag.bookmark_id == bid, BookmarkTag.tag == source)
++            .values(tag=target, position=new_position)
++        )
++        await session.execute(
++            update(Bookmark).where(Bookmark.id == bid).values(updated_at=now)
++        )
++    await session.commit()
++    return len(affected)
++
++
++async def import_bookmarks(
++    session: AsyncSession, user: User, entries: list[Any]
++) -> list[tuple[str, uuid.UUID | None]]:
++    """Create bookmarks one by one; return (status, id) for each entry."""
++    results: list[tuple[str, uuid.UUID | None]] = []
++    for entry in entries:
++        try:
++            data = BookmarkCreate.model_validate(entry)
++            bookmark = await create_bookmark(session, user, data)
++            results.append(("created", bookmark.id))
++        except DuplicateBookmarkError as exc:
++            results.append(("duplicate", exc.existing_id))
++        except (ValidationError, ApiError):
++            results.append(("invalid", None))
++    return results
+diff --git a/tests/conftest.py b/tests/conftest.py
+index da60071..e179cad 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -51,5 +51,15 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
+ async def clean_users(db_session: AsyncSession) -> AsyncGenerator[None, None]:
+     yield
+     from sqlalchemy import text
+-    await db_session.execute(text("DELETE FROM users"))
++
++    for table in (
++        "bookmark_search_snapshot_items",
++        "bookmark_search_snapshots",
++        "bookmark_tags",
++        "bookmark_folder_shares",
++        "bookmarks",
++        "bookmark_folders",
++        "users",
++    ):
++        await db_session.execute(text(f"DELETE FROM {table}"))
+     await db_session.commit()
+diff --git a/tests/integration/conftest.py b/tests/integration/conftest.py
+new file mode 100644
+index 0000000..99fb1e1
+--- /dev/null
++++ b/tests/integration/conftest.py
+@@ -0,0 +1,25 @@
++from collections.abc import Awaitable, Callable
++
++import pytest
++from httpx import AsyncClient
++
++PASSWORD = "ValidPass1"
++
++LoginHelper = Callable[[str], Awaitable[dict[str, str]]]
++
++
++@pytest.fixture
++def login(client: AsyncClient) -> LoginHelper:
++    """Register (if needed) and log in a user; return their bearer headers."""
++
++    async def _login(email: str) -> dict[str, str]:
++        await client.post(
++            "/api/v1/auth/register", json={"email": email, "password": PASSWORD}
++        )
++        response = await client.post(
++            "/api/v1/auth/login", json={"email": email, "password": PASSWORD}
++        )
++        assert response.status_code == 200, response.text
++        return {"Authorization": f"Bearer {response.json()['access_token']}"}
++
++    return _login
+diff --git a/tests/integration/test_bookmark_concurrency.py b/tests/integration/test_bookmark_concurrency.py
+new file mode 100644
+index 0000000..168a08f
+--- /dev/null
++++ b/tests/integration/test_bookmark_concurrency.py
+@@ -0,0 +1,34 @@
++import asyncio
++
++from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
++
++from src.models.user import User
++from src.schemas.bookmark import BookmarkCreate
++from src.services.bookmarks import DuplicateBookmarkError, create_bookmark
++
++
++async def test_simultaneous_saves_of_one_url_create_exactly_one(db_engine: AsyncEngine):
++    Session = async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
++    async with Session() as setup:
++        owner = User(email="race@example.com", hashed_password="x")
++        setup.add(owner)
++        await setup.commit()
++        owner_id = owner.id
++
++    async def attempt(url: str) -> str:
++        async with Session() as session:
++            me = await session.get(User, owner_id)
++            assert me is not None
++            try:
++                await create_bookmark(
++                    session, me, BookmarkCreate(url=url, title="race")
++                )
++                return "created"
++            except DuplicateBookmarkError:
++                return "duplicate"
++
++    results = await asyncio.gather(
++        *(attempt("https://example.com/race/") for _ in range(4))
++    )
++    assert results.count("created") == 1
++    assert results.count("duplicate") == 3
+diff --git a/tests/integration/test_bookmark_folders_api.py b/tests/integration/test_bookmark_folders_api.py
+new file mode 100644
+index 0000000..3b54706
+--- /dev/null
++++ b/tests/integration/test_bookmark_folders_api.py
+@@ -0,0 +1,327 @@
++from tests.integration.conftest import LoginHelper
++
++BASE = "/api/v1/bookmarks"
++FOLDERS = "/api/v1/bookmark-folders"
++
++
++async def _folder(client, headers, name, parent_id=None) -> dict:
++    response = await client.post(
++        FOLDERS, json={"name": name, "parent_id": parent_id}, headers=headers
++    )
++    assert response.status_code == 201, response.text
++    return response.json()
++
++
++async def _bookmark(client, headers, url, **fields) -> dict:
++    response = await client.post(
++        BASE, json={"url": url, "title": "t"} | fields, headers=headers
++    )
++    assert response.status_code == 201, response.text
++    return response.json()
++
++
++def _find(nodes: list[dict], folder_id: str) -> dict | None:
++    for node in nodes:
++        if node["id"] == folder_id:
++            return node
++        found = _find(node["children"], folder_id)
++        if found:
++            return found
++    return None
++
++
++class TestFolders:
++    async def test_tree_counts_and_ordering(self, client, login: LoginHelper):
++        headers = await login("f1@example.com")
++        zeta = await _folder(client, headers, "zeta")
++        alpha = await _folder(client, headers, "Alpha")
++        beta = await _folder(client, headers, "beta", parent_id=alpha["id"])
++        await _bookmark(client, headers, "https://e.com/1", folder_id=beta["id"])
++        archived = await _bookmark(
++            client, headers, "https://e.com/2", folder_id=beta["id"]
++        )
++        await client.patch(
++            f"{BASE}/{archived['id']}", json={"is_archived": True}, headers=headers
++        )
++        await _bookmark(client, headers, "https://e.com/3", folder_id=alpha["id"])
++
++        tree = (await client.get(FOLDERS, headers=headers)).json()
++        assert [n["name"] for n in tree] == ["Alpha", "zeta"]
++        top = tree[0]
++        assert (top["count"], top["total_count"]) == (1, 2)
++        assert top["children"][0]["id"] == beta["id"]
++        assert (top["children"][0]["count"], top["children"][0]["total_count"]) == (
++            1,
++            1,
++        )
++        assert tree[1]["id"] == zeta["id"]
++
++    async def test_names_are_unique_per_parent_ignoring_case(self, client, login):
++        headers = await login("f2@example.com")
++        work = await _folder(client, headers, "Work")
++        dup = await client.post(FOLDERS, json={"name": "WORK"}, headers=headers)
++        assert dup.status_code == 409
++        # same name under a different parent is fine ...
++        await _folder(client, headers, "work", parent_id=work["id"])
++        # ... but not twice under the same parent
++        again = await client.post(
++            FOLDERS, json={"name": "WORK", "parent_id": work["id"]}, headers=headers
++        )
++        assert again.status_code == 409
++
++    async def test_depth_limit_is_five_levels(self, client, login):
++        headers = await login("f3@example.com")
++        parent = None
++        for level in range(1, 6):
++            folder = await _folder(client, headers, f"level{level}", parent_id=parent)
++            parent = folder["id"]
++        too_deep = await client.post(
++            FOLDERS, json={"name": "six", "parent_id": parent}, headers=headers
++        )
++        assert too_deep.status_code == 409
++
++    async def test_move_rules(self, client, login):
++        headers = await login("f4@example.com")
++        a = await _folder(client, headers, "a")
++        b = await _folder(client, headers, "b", parent_id=a["id"])
++        c = await _folder(client, headers, "c", parent_id=b["id"])
++
++        into_self = await client.patch(
++            f"{FOLDERS}/{a['id']}", json={"parent_id": a["id"]}, headers=headers
++        )
++        assert into_self.status_code == 409
++        into_child = await client.patch(
++            f"{FOLDERS}/{a['id']}", json={"parent_id": c["id"]}, headers=headers
++        )
++        assert into_child.status_code == 409
++
++        moved = await client.patch(
++            f"{FOLDERS}/{c['id']}", json={"parent_id": None}, headers=headers
++        )
++        assert moved.json()["parent_id"] is None
++        renamed = await client.patch(
++            f"{FOLDERS}/{b['id']}", json={"name": "B2"}, headers=headers
++        )
++        assert renamed.json()["name"] == "B2"
++
++    async def test_move_that_exceeds_depth_is_409(self, client, login):
++        headers = await login("f5@example.com")
++        chain = await _folder(client, headers, "x1")
++        parent = chain["id"]
++        for level in range(2, 5):
++            parent = (await _folder(client, headers, f"x{level}", parent_id=parent))[
++                "id"
++            ]
++        # x4 is level 4; a two-level folder moved under it would reach level 6
++        other = await _folder(client, headers, "other")
++        await _folder(client, headers, "leaf", parent_id=other["id"])
++        response = await client.patch(
++            f"{FOLDERS}/{other['id']}", json={"parent_id": parent}, headers=headers
++        )
++        assert response.status_code == 409
++
++    async def test_parent_must_be_own_folder(self, client, login):
++        alice = await login("f6a@example.com")
++        bob = await login("f6b@example.com")
++        mine = await _folder(client, alice, "alice")
++        response = await client.post(
++            FOLDERS, json={"name": "x", "parent_id": mine["id"]}, headers=bob
++        )
++        assert response.status_code == 422
++
++    async def test_delete_moves_contents_up(self, client, login):
++        headers = await login("f7@example.com")
++        top = await _folder(client, headers, "top")
++        mid = await _folder(client, headers, "mid", parent_id=top["id"])
++        leaf = await _folder(client, headers, "leaf", parent_id=mid["id"])
++        bm = await _bookmark(client, headers, "https://e.com/mid", folder_id=mid["id"])
++        await client.delete(
++            f"{BASE}/{bm['id']}", headers=headers
++        )  # trashed, still moves
++
++        assert (
++            await client.delete(f"{FOLDERS}/{mid['id']}", headers=headers)
++        ).status_code == 204
++        tree = (await client.get(FOLDERS, headers=headers)).json()
++        top_node = _find(tree, top["id"])
++        assert [c["id"] for c in top_node["children"]] == [leaf["id"]]
++        trash = (await client.get(f"{BASE}/trash", headers=headers)).json()
++        assert trash[0]["folder_id"] == top["id"]
++
++    async def test_delete_to_top_level_moves_bookmarks_to_no_folder(
++        self, client, login
++    ):
++        headers = await login("f8@example.com")
++        solo = await _folder(client, headers, "solo")
++        bm = await _bookmark(client, headers, "https://e.com/s", folder_id=solo["id"])
++        await client.delete(f"{FOLDERS}/{solo['id']}", headers=headers)
++        got = await client.get(f"{BASE}/{bm['id']}", headers=headers)
++        assert got.json()["folder_id"] is None
++
++    async def test_delete_conflict_changes_nothing(self, client, login):
++        headers = await login("f9@example.com")
++        top = await _folder(client, headers, "Top")
++        await _folder(client, headers, "dup", parent_id=top["id"])
++        mid = await _folder(client, headers, "mid", parent_id=top["id"])
++        await _folder(client, headers, "DUP", parent_id=mid["id"])
++        response = await client.delete(f"{FOLDERS}/{mid['id']}", headers=headers)
++        assert response.status_code == 409
++        tree = (await client.get(FOLDERS, headers=headers)).json()
++        assert _find(tree, mid["id"]) is not None
++
++    async def test_folder_filter_and_none(self, client, login):
++        headers = await login("f10@example.com")
++        top = await _folder(client, headers, "top")
++        sub = await _folder(client, headers, "sub", parent_id=top["id"])
++        a = await _bookmark(client, headers, "https://e.com/a", folder_id=top["id"])
++        b = await _bookmark(client, headers, "https://e.com/b", folder_id=sub["id"])
++        c = await _bookmark(client, headers, "https://e.com/c")
++
++        def ids(**params):
++            return client.get(BASE, params=params, headers=headers)
++
++        direct = (await ids(folder=top["id"])).json()["items"]
++        assert [i["id"] for i in direct] == [a["id"]]
++        deep = (await ids(folder=top["id"], deep="true")).json()
++        assert {i["id"] for i in deep["items"]} == {a["id"], b["id"]}
++        none = (await ids(folder="none")).json()["items"]
++        assert [i["id"] for i in none] == [c["id"]]
++        missing = await ids(folder="00000000-0000-0000-0000-000000000042")
++        assert missing.status_code == 404
++
++
++class TestSharing:
++    async def _setup(self, client, login, prefix):
++        owner = await login(f"{prefix}-owner@example.com")
++        guest = await login(f"{prefix}-guest@example.com")
++        top = await _folder(client, owner, "shared-top")
++        sub = await _folder(client, owner, "sub", parent_id=top["id"])
++        inside = await _bookmark(client, owner, "https://e.com/in", folder_id=sub["id"])
++        outside = await _bookmark(client, owner, "https://e.com/out")
++        return owner, guest, top, sub, inside, outside
++
++    async def test_share_grants_read_on_subtree(self, client, login):
++        owner, guest, top, sub, inside, outside = await self._setup(client, login, "s1")
++        response = await client.post(
++            f"{FOLDERS}/{top['id']}/shares",
++            json={"email": "S1-GUEST@example.com"},
++            headers=owner,
++        )
++        assert response.status_code == 201
++        assert response.json()["email"] == "s1-guest@example.com"
++
++        read = await client.get(f"{BASE}/{inside['id']}", headers=guest)
++        assert read.status_code == 200
++        assert (
++            await client.get(f"{BASE}/{outside['id']}", headers=guest)
++        ).status_code == 404
++
++        listed = (
++            await client.get(
++                BASE, params={"folder": top["id"], "deep": "true"}, headers=guest
++            )
++        ).json()
++        assert [i["id"] for i in listed["items"]] == [inside["id"]]
++
++        shared = (await client.get(f"{FOLDERS}/shared", headers=guest)).json()
++        assert shared == [
++            {
++                "id": top["id"],
++                "name": "shared-top",
++                "owner_email": "s1-owner@example.com",
++            }
++        ]
++
++        # shared bookmarks are read-only
++        assert (
++            await client.patch(
++                f"{BASE}/{inside['id']}", json={"title": "x"}, headers=guest
++            )
++        ).status_code == 403
++        assert (
++            await client.delete(f"{BASE}/{inside['id']}", headers=guest)
++        ).status_code == 403
++
++        # the guest's own folder list does not show the owner's folders
++        assert (await client.get(FOLDERS, headers=guest)).json() == []
++
++    async def test_share_covers_folders_created_later(self, client, login):
++        owner, guest, top, sub, inside, outside = await self._setup(client, login, "s2")
++        await client.post(
++            f"{FOLDERS}/{top['id']}/shares",
++            json={"email": "s2-guest@example.com"},
++            headers=owner,
++        )
++        later = await _folder(client, owner, "later", parent_id=sub["id"])
++        bm = await _bookmark(
++            client, owner, "https://e.com/later", folder_id=later["id"]
++        )
++        assert (
++            await client.get(f"{BASE}/{bm['id']}", headers=guest)
++        ).status_code == 200
++
++    async def test_share_errors(self, client, login):
++        owner, guest, top, sub, inside, outside = await self._setup(client, login, "s3")
++        url = f"{FOLDERS}/{top['id']}/shares"
++        assert (
++            await client.post(url, json={"email": "nobody@example.com"}, headers=owner)
++        ).status_code == 404
++        assert (
++            await client.post(
++                url, json={"email": "s3-owner@example.com"}, headers=owner
++            )
++        ).status_code == 422
++        assert (
++            await client.post(
++                url, json={"email": "s3-guest@example.com"}, headers=owner
++            )
++        ).status_code == 201
++        assert (
++            await client.post(
++                url, json={"email": "s3-guest@example.com"}, headers=owner
++            )
++        ).status_code == 409
++        # a well-formed address that cannot be registered is simply unknown
++        assert (
++            await client.post(url, json={"email": "ghost@example.test"}, headers=owner)
++        ).status_code == 404
++        # something that is not an address at all is invalid input
++        assert (
++            await client.post(url, json={"email": "not-an-email"}, headers=owner)
++        ).status_code == 422
++        # a non-owner cannot manage shares
++        assert (
++            await client.post(
++                url, json={"email": "s3-owner@example.com"}, headers=guest
++            )
++        ).status_code == 403
++
++    async def test_unshare_ends_access(self, client, login):
++        owner, guest, top, sub, inside, outside = await self._setup(client, login, "s4")
++        share = (
++            await client.post(
++                f"{FOLDERS}/{top['id']}/shares",
++                json={"email": "s4-guest@example.com"},
++                headers=owner,
++            )
++        ).json()
++        url = f"{FOLDERS}/{top['id']}/shares/{share['user_id']}"
++        assert (await client.delete(url, headers=owner)).status_code == 204
++        assert (
++            await client.get(f"{BASE}/{inside['id']}", headers=guest)
++        ).status_code == 404
++        assert (await client.delete(url, headers=owner)).status_code == 404
++
++    async def test_shared_folder_cannot_be_a_bookmark_parent(self, client, login):
++        owner, guest, top, sub, inside, outside = await self._setup(client, login, "s5")
++        await client.post(
++            f"{FOLDERS}/{top['id']}/shares",
++            json={"email": "s5-guest@example.com"},
++            headers=owner,
++        )
++        response = await client.post(
++            BASE,
++            json={"url": "https://e.com/mine", "title": "t", "folder_id": top["id"]},
++            headers=guest,
++        )
++        assert response.status_code == 422
+diff --git a/tests/integration/test_bookmark_migrations.py b/tests/integration/test_bookmark_migrations.py
+new file mode 100644
+index 0000000..ab5ba6c
+--- /dev/null
++++ b/tests/integration/test_bookmark_migrations.py
+@@ -0,0 +1,72 @@
++import asyncio
++from pathlib import Path
++
++from alembic.autogenerate import compare_metadata
++from alembic.config import Config
++from alembic.migration import MigrationContext
++from sqlalchemy import create_engine, inspect
++from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
++
++from alembic import command
++from src.core.config import settings
++from src.db.base import Base
++from src.models import bookmark, user  # noqa: F401 — registers models
++from src.models.user import User
++from src.schemas.bookmark import BookmarkCreate
++from src.services.bookmarks import DuplicateBookmarkError, create_bookmark
++
++ROOT = Path(__file__).resolve().parents[2]
++
++
++async def _save_twice_on(url: str) -> list[str]:
++    engine = create_async_engine(url)
++    Session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
++    outcomes: list[str] = []
++    try:
++        async with Session() as session:
++            owner = User(email="migrated@example.com", hashed_password="x")
++            session.add(owner)
++            await session.commit()
++            for _ in range(2):
++                try:
++                    await create_bookmark(
++                        session,
++                        owner,
++                        BookmarkCreate(url="https://example.com/m", title="m"),
++                    )
++                    outcomes.append("created")
++                except DuplicateBookmarkError:
++                    outcomes.append("duplicate")
++    finally:
++        await engine.dispose()
++    return outcomes
++
++
++def test_upgrade_head_produces_the_models_schema(tmp_path, monkeypatch):
++    db_file = tmp_path / "migrated.db"
++    monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite+aiosqlite:///{db_file}")
++
++    config = Config(str(ROOT / "alembic.ini"))
++    config.set_main_option("script_location", str(ROOT / "alembic"))
++    command.upgrade(config, "head")
++
++    engine = create_engine(f"sqlite:///{db_file}")
++    try:
++        tables = set(inspect(engine).get_table_names())
++        with engine.connect() as conn:
++            diffs = compare_metadata(MigrationContext.configure(conn), Base.metadata)
++    finally:
++        engine.dispose()
++
++    assert {
++        "bookmark_folders",
++        "bookmarks",
++        "bookmark_tags",
++        "bookmark_folder_shares",
++    } <= tables
++    bookmark_diffs = [d for d in diffs if "bookmark" in repr(d)]
++    assert bookmark_diffs == []
++
++    # The migrated database enforces the same duplicate rule as the models.
++    outcomes = asyncio.run(_save_twice_on(f"sqlite+aiosqlite:///{db_file}"))
++    assert outcomes == ["created", "duplicate"]
+diff --git a/tests/integration/test_bookmarks_api.py b/tests/integration/test_bookmarks_api.py
+new file mode 100644
+index 0000000..0e82acc
+--- /dev/null
++++ b/tests/integration/test_bookmarks_api.py
+@@ -0,0 +1,534 @@
++from httpx import AsyncClient
++
++from tests.integration.conftest import LoginHelper
++
++BASE = "/api/v1/bookmarks"
++
++
++async def _create(client: AsyncClient, headers: dict, **fields) -> dict:
++    body = {"url": "https://example.com/a", "title": "A"} | fields
++    response = await client.post(BASE, json=body, headers=headers)
++    assert response.status_code == 201, response.text
++    return response.json()
++
++
++class TestAuth:
++    async def test_requires_bearer_token(self, client: AsyncClient):
++        response = await client.get(BASE)
++        assert response.status_code == 401
++
++    async def test_invalid_token_is_401(self, client: AsyncClient):
++        response = await client.get(BASE, headers={"Authorization": "Bearer nope"})
++        assert response.status_code == 401
++
++
++class TestCreateAndRead:
++    async def test_create_returns_bookmark_shape(self, client, login: LoginHelper):
++        headers = await login("c1@example.com")
++        data = await _create(
++            client,
++            headers,
++            url="  https://Example.com/Path?Q=1#frag  ",
++            title="  Hello  ",
++            notes="n",
++            tags=["Python", " python ", "Web"],
++        )
++        assert data["url"] == "https://Example.com/Path?Q=1#frag"
++        assert data["title"] == "Hello"
++        assert data["notes"] == "n"
++        assert data["tags"] == ["python", "web"]
++        assert data["folder_id"] is None
++        assert data["is_archived"] is False
++        assert {"id", "created_at", "updated_at"} <= data.keys()
++
++        read = await client.get(f"{BASE}/{data['id']}", headers=headers)
++        assert read.status_code == 200
++        assert read.json() == data
++
++    async def test_invalid_fields_are_422(self, client, login: LoginHelper):
++        headers = await login("c2@example.com")
++        bad = [
++            {"url": "ftp://example.com", "title": "x"},
++            {"url": "https://example.com", "title": "   "},
++            {"url": "https://example.com", "title": "x" * 201},
++            {"url": "https://example.com/" + "a" * 2100, "title": "x"},
++            {"url": "https://example.com", "title": "x", "notes": "n" * 2001},
++            {"url": "https://example.com", "title": "x", "tags": [""]},
++            {"url": "https://example.com", "title": "x", "tags": ["t" * 31]},
++            {
++                "url": "https://example.com",
++                "title": "x",
++                "tags": [f"t{i}" for i in range(11)],
++            },
++            {
++                "url": "https://example.com",
++                "title": "x",
++                "folder_id": "00000000-0000-0000-0000-000000000001",
++            },
++        ]
++        for body in bad:
++            response = await client.post(BASE, json=body, headers=headers)
++            assert response.status_code == 422, body
++
++    async def test_repeated_tags_are_dropped_before_the_limit(
++        self, client, login: LoginHelper
++    ):
++        headers = await login("c3@example.com")
++        tags = [f"t{i}" for i in range(10)] + ["T0", "t1"]
++        data = await _create(client, headers, tags=tags)
++        assert data["tags"] == [f"t{i}" for i in range(10)]
++
++    async def test_other_users_bookmark_is_404(self, client, login: LoginHelper):
++        alice = await login("alice-r@example.com")
++        bob = await login("bob-r@example.com")
++        data = await _create(client, alice)
++        response = await client.get(f"{BASE}/{data['id']}", headers=bob)
++        assert response.status_code == 404
++        missing = await client.get(
++            f"{BASE}/00000000-0000-0000-0000-000000000099", headers=bob
++        )
++        assert missing.json() == response.json()
++
++
++class TestDuplicates:
++    async def test_equivalent_urls_are_duplicates(self, client, login: LoginHelper):
++        headers = await login("d1@example.com")
++        await _create(client, headers, url="https://Example.com:443/a/?x=1#top")
++        for same in [
++            "https://example.com/a?x=1",
++            "HTTPS://EXAMPLE.COM/a/?x=1",
++            "https://example.com:443/a?x=1#other",
++        ]:
++            response = await client.post(
++                BASE, json={"url": same, "title": "t"}, headers=headers
++            )
++            assert response.status_code == 409, same
++
++    async def test_path_and_query_stay_case_sensitive(self, client, login: LoginHelper):
++        headers = await login("d2@example.com")
++        await _create(client, headers, url="https://example.com/Path")
++        response = await client.post(
++            BASE,
++            json={"url": "https://example.com/path", "title": "t"},
++            headers=headers,
++        )
++        assert response.status_code == 201
++
++    async def test_archived_counts_but_trashed_does_not(
++        self, client, login: LoginHelper
++    ):
++        headers = await login("d3@example.com")
++        first = await _create(client, headers, url="https://example.com/x")
++        await client.patch(
++            f"{BASE}/{first['id']}", json={"is_archived": True}, headers=headers
++        )
++        again = await client.post(
++            BASE, json={"url": "https://example.com/x", "title": "t"}, headers=headers
++        )
++        assert again.status_code == 409
++
++        await client.delete(f"{BASE}/{first['id']}", headers=headers)
++        after_trash = await client.post(
++            BASE, json={"url": "https://example.com/x", "title": "t"}, headers=headers
++        )
++        assert after_trash.status_code == 201
++
++    async def test_other_users_may_save_the_same_url(self, client, login: LoginHelper):
++        alice = await login("d4a@example.com")
++        bob = await login("d4b@example.com")
++        await _create(client, alice, url="https://example.com/shared")
++        await _create(client, bob, url="https://example.com/shared")
++
++    async def test_restore_conflicts_with_a_new_copy(self, client, login: LoginHelper):
++        headers = await login("d5@example.com")
++        old = await _create(client, headers, url="https://example.com/r")
++        await client.delete(f"{BASE}/{old['id']}", headers=headers)
++        await _create(client, headers, url="https://example.com/r")
++        response = await client.post(f"{BASE}/{old['id']}/restore", headers=headers)
++        assert response.status_code == 409
++
++
++class TestUpdateAndTrash:
++    async def test_patch_changes_only_sent_fields(self, client, login: LoginHelper):
++        headers = await login("u1@example.com")
++        data = await _create(client, headers, notes="keep", tags=["a"])
++        response = await client.patch(
++            f"{BASE}/{data['id']}", json={"title": "New"}, headers=headers
++        )
++        body = response.json()
++        assert body["title"] == "New"
++        assert body["notes"] == "keep"
++        assert body["tags"] == ["a"]
++
++        cleared = await client.patch(
++            f"{BASE}/{data['id']}",
++            json={"notes": None, "tags": ["b", "c"]},
++            headers=headers,
++        )
++        assert cleared.json()["notes"] is None
++        assert cleared.json()["tags"] == ["b", "c"]
++
++    async def test_null_for_required_fields_is_422(self, client, login: LoginHelper):
++        headers = await login("u2@example.com")
++        data = await _create(client, headers)
++        for field in ("url", "title", "tags", "is_archived"):
++            response = await client.patch(
++                f"{BASE}/{data['id']}", json={field: None}, headers=headers
++            )
++            assert response.status_code == 422, field
++
++    async def test_trash_restore_and_purge(self, client, login: LoginHelper):
++        headers = await login("t1@example.com")
++        data = await _create(client, headers, tags=["x"])
++        bid = data["id"]
++
++        assert (
++            await client.delete(f"{BASE}/{bid}", headers=headers)
++        ).status_code == 204
++        assert (await client.get(f"{BASE}/{bid}", headers=headers)).status_code == 404
++        assert (
++            await client.patch(f"{BASE}/{bid}", json={"title": "z"}, headers=headers)
++        ).status_code == 404
++        listing = await client.get(BASE, headers=headers)
++        assert listing.json()["total"] == 0
++
++        trash = await client.get(f"{BASE}/trash", headers=headers)
++        assert [b["id"] for b in trash.json()] == [bid]
++        assert "deleted_at" in trash.json()[0]
++
++        restored = await client.post(f"{BASE}/{bid}/restore", headers=headers)
++        assert restored.status_code == 200
++        assert restored.json()["tags"] == ["x"]
++        assert (
++            await client.post(f"{BASE}/{bid}/restore", headers=headers)
++        ).status_code == 404
++
++        await client.delete(f"{BASE}/{bid}", headers=headers)
++        assert (
++            await client.delete(f"{BASE}/trash/{bid}", headers=headers)
++        ).status_code == 204
++        assert (
++            await client.post(f"{BASE}/{bid}/restore", headers=headers)
++        ).status_code == 404
++        assert (await client.get(f"{BASE}/trash", headers=headers)).json() == []
++
++    async def test_trash_is_most_recently_deleted_first(
++        self, client, login: LoginHelper
++    ):
++        headers = await login("t2@example.com")
++        a = await _create(client, headers, url="https://example.com/1")
++        b = await _create(client, headers, url="https://example.com/2")
++        await client.delete(f"{BASE}/{a['id']}", headers=headers)
++        await client.delete(f"{BASE}/{b['id']}", headers=headers)
++        trash = await client.get(f"{BASE}/trash", headers=headers)
++        assert [x["id"] for x in trash.json()] == [b["id"], a["id"]]
++
++
++class TestListAndSearch:
++    async def _seed(self, client, headers):
++        a = await _create(
++            client,
++            headers,
++            url="https://docs.example.com/py",
++            title="Python Guide",
++            notes="learn LOOPS",
++            tags=["python"],
++        )
++        b = await _create(
++            client,
++            headers,
++            url="https://example.com/rust",
++            title="Rust Book",
++            tags=["rust", "python"],
++        )
++        c = await _create(
++            client,
++            headers,
++            url="https://other.org/x",
++            title="Ünïcode Title",
++            notes="ÉCOLE",
++        )
++        return a, b, c
++
++    async def test_word_search_ignores_case_for_all_letters(self, client, login):
++        headers = await login("s1@example.com")
++        _, _, c = await self._seed(client, headers)
++        r = await client.get(BASE, params={"q": "ünïcode"}, headers=headers)
++        assert [i["id"] for i in r.json()["items"]] == [c["id"]]
++        r = await client.get(BASE, params={"q": "école"}, headers=headers)
++        assert [i["id"] for i in r.json()["items"]] == [c["id"]]
++
++    async def test_terms_and_or_and_negation(self, client, login):
++        headers = await login("s2@example.com")
++        a, b, c = await self._seed(client, headers)
++
++        def ids(q):
++            return client.get(BASE, params={"q": q}, headers=headers)
++
++        r = await ids("tag:python -tag:rust")
++        assert [i["id"] for i in r.json()["items"]] == [a["id"]]
++        r = await ids("tag:rust OR tag:nothing")
++        assert [i["id"] for i in r.json()["items"]] == [b["id"]]
++        # (guide OR book) AND python: only a has "python" in its title or notes
++        r = await ids("guide OR book python")
++        assert [i["id"] for i in r.json()["items"]] == [a["id"]]
++        r = await ids("site:example.com")
++        assert {i["id"] for i in r.json()["items"]} == {a["id"], b["id"]}
++        r = await ids("site:DOCS.example.com")
++        assert [i["id"] for i in r.json()["items"]] == [a["id"]]
++        r = await ids("-site:example.com")
++        assert [i["id"] for i in r.json()["items"]] == [c["id"]]
++        r = await ids("tag:python -guide")
++        assert [i["id"] for i in r.json()["items"]] == [b["id"]]
++
++    async def test_or_binds_tighter_than_space(self, client, login):
++        headers = await login("s3@example.com")
++        a, b, c = await self._seed(client, headers)
++        # "rust" AND (tag:python OR tag:nothing)  -> only b
++        r = await client.get(
++            BASE, params={"q": "rust tag:python OR tag:nothing"}, headers=headers
++        )
++        assert [i["id"] for i in r.json()["items"]] == [b["id"]]
++        # lowercase "or" is an ordinary word and matches nothing here
++        r = await client.get(BASE, params={"q": "rust or tag:python"}, headers=headers)
++        assert r.json()["total"] == 0
++
++    async def test_literal_characters_and_invalid_queries(self, client, login):
++        headers = await login("s4@example.com")
++        await _create(client, headers, title="100% sure_thing", url="https://e.com/p")
++        await _create(client, headers, title="100x surething", url="https://e.com/q")
++        r = await client.get(BASE, params={"q": "100%"}, headers=headers)
++        assert r.json()["total"] == 1
++        r = await client.get(BASE, params={"q": "sure_thing"}, headers=headers)
++        assert r.json()["total"] == 1
++        r = await client.get(BASE, params={"q": "foo:bar"}, headers=headers)
++        assert r.status_code == 200 and r.json()["total"] == 0
++        for bad in [
++            '"open',
++            '""',
++            "-",
++            "tag:",
++            "site:",
++            "OR python",
++            "python OR",
++            "a OR OR b",
++        ]:
++            r = await client.get(BASE, params={"q": bad}, headers=headers)
++            assert r.status_code == 422, bad
++
++    async def test_archived_filter_and_sort(self, client, login):
++        headers = await login("s5@example.com")
++        a, b, c = await self._seed(client, headers)
++        await client.patch(
++            f"{BASE}/{c['id']}", json={"is_archived": True}, headers=headers
++        )
++        default = await client.get(BASE, headers=headers)
++        assert c["id"] not in [i["id"] for i in default.json()["items"]]
++        only = await client.get(BASE, params={"archived": "true"}, headers=headers)
++        assert [i["id"] for i in only.json()["items"]] == [c["id"]]
++        everything = await client.get(BASE, params={"archived": "all"}, headers=headers)
++        assert everything.json()["total"] == 3
++        by_title = await client.get(
++            BASE, params={"archived": "all", "sort": "title"}, headers=headers
++        )
++        titles = [i["title"] for i in by_title.json()["items"]]
++        assert titles == sorted(titles, key=str.casefold)
++
++    async def test_pagination_shows_every_match_exactly_once(self, client, login):
++        headers = await login("s6@example.com")
++        created = [
++            (
++                await _create(
++                    client, headers, url=f"https://example.com/{i}", title=f"T{i % 4}"
++                )
++            )["id"]
++            for i in range(7)
++        ]
++        seen: list[str] = []
++        cursor = None
++        while True:
++            params = {"limit": 3, "sort": "title"}
++            if cursor:
++                params["cursor"] = cursor
++            page = (await client.get(BASE, params=params, headers=headers)).json()
++            seen += [i["id"] for i in page["items"]]
++            cursor = page["next_cursor"]
++            if cursor is None:
++                break
++        assert sorted(seen) == sorted(created)
++        assert len(seen) == len(set(seen))
++
++    async def test_changes_mid_paging_do_not_skip_or_repeat(self, client, login):
++        headers = await login("s6b@example.com")
++        ids = {}
++        for t in ["b", "c", "d", "e"]:
++            ids[t] = (
++                await _create(client, headers, url=f"https://example.com/{t}", title=t)
++            )["id"]
++        first = (
++            await client.get(
++                BASE, params={"limit": 2, "sort": "title"}, headers=headers
++            )
++        ).json()
++        seen = [i["title"] for i in first["items"]]
++        # Retitle a bookmark that has not been shown yet so it sorts before the
++        # cursor. It still matches the search, so it must still be shown once.
++        renamed = await client.patch(
++            f"{BASE}/{ids['d']}", json={"title": "a"}, headers=headers
++        )
++        assert renamed.status_code == 200
++        cursor = first["next_cursor"]
++        assert cursor is not None
++        second = (
++            await client.get(
++                BASE,
++                params={"limit": 10, "sort": "title", "cursor": cursor},
++                headers=headers,
++            )
++        ).json()
++        seen += [i["title"] for i in second["items"]]
++        assert second["next_cursor"] is None
++        assert sorted(seen) == ["a", "b", "c", "e"]
++
++    async def test_cursor_from_another_user_is_422(self, client, login):
++        owner = await login("s6c-owner@example.com")
++        other = await login("s6c-other@example.com")
++        for i in range(3):
++            await _create(client, owner, url=f"https://example.com/c{i}", title=f"C{i}")
++        first = (await client.get(BASE, params={"limit": 1}, headers=owner)).json()
++        response = await client.get(
++            BASE, params={"limit": 1, "cursor": first["next_cursor"]}, headers=other
++        )
++        assert response.status_code == 422
++
++    async def test_cursor_is_bound_to_its_query(self, client, login):
++        headers = await login("s7@example.com")
++        for i in range(3):
++            await _create(client, headers, url=f"https://example.com/{i}")
++        page = (await client.get(BASE, params={"limit": 1}, headers=headers)).json()
++        cursor = page["next_cursor"]
++        assert cursor
++        ok = await client.get(
++            BASE, params={"limit": 2, "cursor": cursor}, headers=headers
++        )
++        assert ok.status_code == 200
++        other = await client.get(
++            BASE, params={"cursor": cursor, "sort": "oldest"}, headers=headers
++        )
++        assert other.status_code == 422
++        junk = await client.get(BASE, params={"cursor": "%%%"}, headers=headers)
++        assert junk.status_code == 422
++
++    async def test_limit_bounds(self, client, login):
++        headers = await login("s8@example.com")
++        assert (
++            await client.get(BASE, params={"limit": 0}, headers=headers)
++        ).status_code == 422
++        assert (
++            await client.get(BASE, params={"limit": 101}, headers=headers)
++        ).status_code == 422
++
++
++class TestTags:
++    async def test_tag_counts_skip_archived_and_trashed(self, client, login):
++        headers = await login("g1@example.com")
++        a = await _create(
++            client, headers, url="https://e.com/1", tags=["python", "web"]
++        )
++        await _create(client, headers, url="https://e.com/2", tags=["python", "ai"])
++        c = await _create(client, headers, url="https://e.com/3", tags=["ai"])
++        await client.patch(
++            f"{BASE}/{c['id']}", json={"is_archived": True}, headers=headers
++        )
++        await client.delete(f"{BASE}/{a['id']}", headers=headers)
++        tags = (await client.get(f"{BASE}/tags", headers=headers)).json()
++        # equal counts are ordered alphabetically
++        assert tags == [{"tag": "ai", "count": 1}, {"tag": "python", "count": 1}]
++
++    async def test_rename_merges_and_keeps_first_position(self, client, login):
++        headers = await login("g2@example.com")
++        a = await _create(
++            client, headers, url="https://e.com/1", tags=["old", "x", "new"]
++        )
++        b = await _create(client, headers, url="https://e.com/2", tags=["x"])
++        response = await client.post(
++            f"{BASE}/tags/rename", json={"from": "old", "to": "new"}, headers=headers
++        )
++        assert response.json() == {"changed": 1}
++        after = await client.get(f"{BASE}/{a['id']}", headers=headers)
++        assert after.json()["tags"] == ["new", "x"]
++        untouched = await client.get(f"{BASE}/{b['id']}", headers=headers)
++        assert untouched.json()["tags"] == ["x"]
++
++    async def test_rename_errors(self, client, login):
++        headers = await login("g3@example.com")
++        await _create(client, headers, tags=["a"])
++        same = await client.post(
++            f"{BASE}/tags/rename", json={"from": "a", "to": " A "}, headers=headers
++        )
++        assert same.status_code == 422
++        missing = await client.post(
++            f"{BASE}/tags/rename", json={"from": "zzz", "to": "y"}, headers=headers
++        )
++        assert missing.status_code == 404
++
++
++class TestImport:
++    async def test_import_reports_each_entry(self, client, login):
++        headers = await login("i1@example.com")
++        existing = await _create(client, headers, url="https://e.com/dup")
++        body = {
++            "bookmarks": [
++                {"url": "https://e.com/new", "title": "New"},
++                {"url": "https://E.com/dup/", "title": "Dup"},
++                {"url": "ftp://bad", "title": "Bad"},
++                {"url": "https://e.com/new", "title": "Same again"},
++            ]
++        }
++        response = await client.post(f"{BASE}/import", json=body, headers=headers)
++        assert response.status_code == 200
++        data = response.json()
++        assert data["created"] == 1
++        statuses = [r["status"] for r in data["results"]]
++        assert statuses == ["created", "duplicate", "invalid", "duplicate"]
++        assert data["results"][1]["id"] == existing["id"]
++        assert data["results"][2]["id"] is None
++
++    async def test_import_size_limits(self, client, login):
++        headers = await login("i2@example.com")
++        empty = await client.post(
++            f"{BASE}/import", json={"bookmarks": []}, headers=headers
++        )
++        assert empty.status_code == 422
++        many = {
++            "bookmarks": [
++                {"url": f"https://e.com/{i}", "title": "t"} for i in range(201)
++            ]
++        }
++        assert (
++            await client.post(f"{BASE}/import", json=many, headers=headers)
++        ).status_code == 422
++
++
++class TestEveryEndpointNeedsAToken:
++    async def test_all_bookmark_routes_return_401_without_token(self, client):
++        calls = [
++            ("get", BASE),
++            ("post", BASE),
++            ("get", f"{BASE}/trash"),
++            ("get", f"{BASE}/tags"),
++            ("post", f"{BASE}/tags/rename"),
++            ("post", f"{BASE}/import"),
++            ("get", f"{BASE}/00000000-0000-0000-0000-000000000001"),
++            ("patch", f"{BASE}/00000000-0000-0000-0000-000000000001"),
++            ("delete", f"{BASE}/00000000-0000-0000-0000-000000000001"),
++            ("post", f"{BASE}/00000000-0000-0000-0000-000000000001/restore"),
++            ("delete", f"{BASE}/trash/00000000-0000-0000-0000-000000000001"),
++            ("post", "/api/v1/bookmark-folders"),
++            ("get", "/api/v1/bookmark-folders"),
++            ("get", "/api/v1/bookmark-folders/shared"),
++        ]
++        for method, url in calls:
++            # an invalid body must not turn the missing token into a 422
++            response = await client.request(method, url, json={"bad": True})
++            assert response.status_code == 401, (method, url)
+diff --git a/tests/unit/test_bookmark_search.py b/tests/unit/test_bookmark_search.py
+new file mode 100644
+index 0000000..a2a5049
+--- /dev/null
++++ b/tests/unit/test_bookmark_search.py
+@@ -0,0 +1,76 @@
++import pytest
++
++from src.core.api_errors import UnprocessableError
++from src.services.bookmark_search import SearchTerm, parse_query
++
++
++def _words(groups):
++    return [[(t.kind, t.value, t.negated) for t in g] for g in groups]
++
++
++def test_empty_query_has_no_groups():
++    assert parse_query("   ") == []
++
++
++def test_words_are_casefolded_and_quotes_keep_spaces():
++    assert _words(parse_query('Hello "Two Words"')) == [
++        [("word", "hello", False)],
++        [("word", "two words", False)],
++    ]
++
++
++def test_prefixes_and_negation():
++    assert _words(
++        parse_query('tag:Python -tag:"Two Words" site:Example.COM -site:x.org')
++    ) == [
++        [("tag", "python", False)],
++        [("tag", "two words", True)],
++        [("site", "example.com", False)],
++        [("site", "x.org", True)],
++    ]
++
++
++def test_or_binds_tighter_than_space():
++    groups = parse_query("a b OR c OR d")
++    assert _words(groups) == [
++        [("word", "a", False)],
++        [("word", "b", False), ("word", "c", False), ("word", "d", False)],
++    ]
++
++
++def test_lowercase_or_and_quoted_or_are_words():
++    assert _words(parse_query('or "OR" x')) == [
++        [("word", "or", False)],
++        [("word", "or", False)],
++        [("word", "x", False)],
++    ]
++
++
++def test_colon_words_are_plain_words():
++    assert _words(parse_query("foo:bar")) == [[("word", "foo:bar", False)]]
++
++
++@pytest.mark.parametrize(
++    "bad",
++    [
++        '"unclosed',
++        '""',
++        "-",
++        "tag:",
++        "site:",
++        '-"',
++        "tag:  ",
++        "OR a",
++        "a OR",
++        "a OR OR b",
++        "OR",
++    ],
++)
++def test_invalid_queries_are_422(bad: str):
++    with pytest.raises(UnprocessableError):
++        parse_query(bad)
++
++
++def test_search_term_is_frozen_dataclass():
++    term = SearchTerm("word", "x")
++    assert term.negated is False
+diff --git a/tests/unit/test_bookmark_url.py b/tests/unit/test_bookmark_url.py
+new file mode 100644
+index 0000000..0881ffd
+--- /dev/null
++++ b/tests/unit/test_bookmark_url.py
+@@ -0,0 +1,60 @@
++import pytest
++
++from src.services.bookmark_url import normalized_url, url_key, validate_url
++
++
++@pytest.mark.parametrize(
++    "first, second",
++    [
++        ("https://Example.COM/a", "https://example.com/a"),
++        ("http://example.com:80/a", "http://example.com/a"),
++        ("https://example.com:443/a", "https://example.com/a"),
++        ("https://example.com:8443/a", "https://example.com:8443/a"),
++        ("https://example.com/a#frag", "https://example.com/a"),
++        ("https://example.com/a/", "https://example.com/a"),
++        ("https://example.com/", "https://example.com"),
++        ("HTTPS://ÉXAMPLE.com/x", "https://éxample.com/x"),
++    ],
++)
++def test_equivalent_urls_share_a_key(first: str, second: str):
++    assert url_key(first) == url_key(second)
++
++
++@pytest.mark.parametrize(
++    "first, second",
++    [
++        ("https://example.com/Path", "https://example.com/path"),
++        ("https://example.com/a?Q=1", "https://example.com/a?q=1"),
++        ("https://example.com/a//", "https://example.com/a"),
++        ("http://example.com/a", "https://example.com/a"),
++        ("https://example.com:8443/a", "https://example.com/a"),
++        ("https://example.com/a?x=1", "https://example.com/a"),
++    ],
++)
++def test_different_urls_have_different_keys(first: str, second: str):
++    assert url_key(first) != url_key(second)
++
++
++def test_normalised_form_drops_default_port_and_fragment():
++    assert normalized_url("HTTPS://Example.com:443/p/?x=1#top") == (
++        "https://example.com/p?x=1"
++    )
++
++
++def test_validate_url_strips_whitespace_and_keeps_the_rest():
++    assert validate_url("  https://Example.com/A/  ") == "https://Example.com/A/"
++
++
++@pytest.mark.parametrize(
++    "bad",
++    [
++        "ftp://example.com",
++        "example.com",
++        "https://",
++        "http://[::1",
++        "https://a.com:99999x",
++    ],
++)
++def test_invalid_urls_are_rejected(bad: str):
++    with pytest.raises(ValueError):
++        validate_url(bad)

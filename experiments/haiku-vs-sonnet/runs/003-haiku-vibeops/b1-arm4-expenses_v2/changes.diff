@@ -1,0 +1,3344 @@
+diff --git a/alembic/env.py b/alembic/env.py
+index c175cb7..214cc60 100644
+--- a/alembic/env.py
++++ b/alembic/env.py
+@@ -6,10 +6,15 @@ from sqlalchemy.engine import Connection
+ from sqlalchemy.ext.asyncio import async_engine_from_config
+ 
+ from alembic import context
+-
+ from src.core.config import settings
+ from src.db.base import Base
+-from src.models import user  # noqa: F401 — registers User model with metadata
++from src.models import (  # noqa: F401 — registers every model with metadata
++    expense,
++    group,
++    idempotency,
++    settlement,
++    user,
++)
+ 
+ config = context.config
+ config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+diff --git a/alembic/versions/0002_create_group_expense_tables.py b/alembic/versions/0002_create_group_expense_tables.py
+new file mode 100644
+index 0000000..21075be
+--- /dev/null
++++ b/alembic/versions/0002_create_group_expense_tables.py
+@@ -0,0 +1,133 @@
++"""create group, expense, settlement and idempotency tables
++
++Revision ID: 0002
++Revises: 0001
++Create Date: 2026-12-23
++
++"""
++
++from typing import Sequence, Union
++
++import sqlalchemy as sa
++
++from alembic import op
++
++revision: str = "0002"
++down_revision: Union[str, None] = "0001"
++branch_labels: Union[str, Sequence[str], None] = None
++depends_on: Union[str, Sequence[str], None] = None
++
++
++def upgrade() -> None:
++    op.create_table(
++        "groups",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("name", sa.String(100), nullable=False),
++        sa.Column("currency", sa.String(3), nullable=False),
++        sa.Column("owner_id", sa.Uuid(), nullable=False),
++        sa.Column("closed_through", sa.Date(), nullable=True),
++        sa.Column("lock_counter", sa.Integer(), nullable=False, server_default="0"),
++        sa.ForeignKeyConstraint(["owner_id"], ["users.id"]),
++        sa.PrimaryKeyConstraint("id"),
++    )
++
++    op.create_table(
++        "group_members",
++        sa.Column("seq", sa.Integer(), autoincrement=True, nullable=False),
++        sa.Column("group_id", sa.Uuid(), nullable=False),
++        sa.Column("user_id", sa.Uuid(), nullable=False),
++        sa.ForeignKeyConstraint(["group_id"], ["groups.id"]),
++        sa.ForeignKeyConstraint(["user_id"], ["users.id"]),
++        sa.PrimaryKeyConstraint("seq"),
++        sa.UniqueConstraint("group_id", "user_id", name="uq_group_members_group_user"),
++    )
++    op.create_index(op.f("ix_group_members_group_id"), "group_members", ["group_id"])
++
++    op.create_table(
++        "expenses",
++        sa.Column("seq", sa.Integer(), autoincrement=True, nullable=False),
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("group_id", sa.Uuid(), nullable=False),
++        sa.Column("description", sa.String(200), nullable=False),
++        sa.Column("amount_cents", sa.BigInteger(), nullable=False),
++        sa.Column("currency", sa.String(3), nullable=False),
++        sa.Column("rate_micro", sa.BigInteger(), nullable=False),
++        sa.Column("group_amount_cents", sa.BigInteger(), nullable=False),
++        sa.Column("spent_on", sa.Date(), nullable=False),
++        sa.Column("paid_by", sa.JSON(), nullable=False),
++        sa.Column("shares", sa.JSON(), nullable=False),
++        sa.Column("created_by", sa.Uuid(), nullable=False),
++        sa.Column("version", sa.Integer(), nullable=False),
++        sa.Column("deleted", sa.Boolean(), nullable=False, server_default="0"),
++        sa.ForeignKeyConstraint(["group_id"], ["groups.id"]),
++        sa.ForeignKeyConstraint(["created_by"], ["users.id"]),
++        sa.PrimaryKeyConstraint("seq"),
++        sa.UniqueConstraint("id"),
++    )
++    op.create_index(op.f("ix_expenses_group_id"), "expenses", ["group_id"])
++
++    op.create_table(
++        "expense_history",
++        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
++        sa.Column("expense_id", sa.Uuid(), nullable=False),
++        sa.Column("version", sa.Integer(), nullable=False),
++        sa.Column("action", sa.String(16), nullable=False),
++        sa.Column("changed_by", sa.Uuid(), nullable=False),
++        sa.Column("expense", sa.JSON(), nullable=True),
++        sa.ForeignKeyConstraint(["expense_id"], ["expenses.id"]),
++        sa.ForeignKeyConstraint(["changed_by"], ["users.id"]),
++        sa.PrimaryKeyConstraint("id"),
++        sa.UniqueConstraint("expense_id", "version", name="uq_expense_history_version"),
++    )
++    op.create_index(
++        op.f("ix_expense_history_expense_id"), "expense_history", ["expense_id"]
++    )
++
++    op.create_table(
++        "settlements",
++        sa.Column("seq", sa.Integer(), autoincrement=True, nullable=False),
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("group_id", sa.Uuid(), nullable=False),
++        sa.Column("from_user", sa.Uuid(), nullable=False),
++        sa.Column("to_user", sa.Uuid(), nullable=False),
++        sa.Column("amount_cents", sa.BigInteger(), nullable=False),
++        sa.Column("settled_on", sa.Date(), nullable=False),
++        sa.Column("created_by", sa.Uuid(), nullable=False),
++        sa.ForeignKeyConstraint(["group_id"], ["groups.id"]),
++        sa.ForeignKeyConstraint(["from_user"], ["users.id"]),
++        sa.ForeignKeyConstraint(["to_user"], ["users.id"]),
++        sa.ForeignKeyConstraint(["created_by"], ["users.id"]),
++        sa.PrimaryKeyConstraint("seq"),
++        sa.UniqueConstraint("id"),
++    )
++    op.create_index(op.f("ix_settlements_group_id"), "settlements", ["group_id"])
++
++    op.create_table(
++        "idempotency_records",
++        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
++        sa.Column("user_id", sa.Uuid(), nullable=False),
++        sa.Column("group_id", sa.Uuid(), nullable=False),
++        sa.Column("scope", sa.String(50), nullable=False),
++        sa.Column("key", sa.String(100), nullable=False),
++        sa.Column("request_hash", sa.String(64), nullable=False),
++        sa.Column("response_body", sa.Text(), nullable=False),
++        sa.ForeignKeyConstraint(["user_id"], ["users.id"]),
++        sa.ForeignKeyConstraint(["group_id"], ["groups.id"]),
++        sa.PrimaryKeyConstraint("id"),
++        sa.UniqueConstraint(
++            "user_id", "group_id", "scope", "key", name="uq_idempotency_records_key"
++        ),
++    )
++
++
++def downgrade() -> None:
++    op.drop_table("idempotency_records")
++    op.drop_index(op.f("ix_settlements_group_id"), table_name="settlements")
++    op.drop_table("settlements")
++    op.drop_index(op.f("ix_expense_history_expense_id"), table_name="expense_history")
++    op.drop_table("expense_history")
++    op.drop_index(op.f("ix_expenses_group_id"), table_name="expenses")
++    op.drop_table("expenses")
++    op.drop_index(op.f("ix_group_members_group_id"), table_name="group_members")
++    op.drop_table("group_members")
++    op.drop_table("groups")
+diff --git a/src/api/v1/endpoints/expenses.py b/src/api/v1/endpoints/expenses.py
+new file mode 100644
+index 0000000..2aaf226
+--- /dev/null
++++ b/src/api/v1/endpoints/expenses.py
+@@ -0,0 +1,94 @@
++import uuid
++from typing import Any
++
++from fastapi import APIRouter, Depends, Header, Query, Response, status
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.api.dependencies import get_current_user
++from src.db.session import get_db
++from src.models.user import User
++from src.schemas.expenses import ExpenseBody, ExpenseReplaceBody, RevertBody
++from src.services.expense_service import ExpenseService
++
++router = APIRouter(prefix="/groups/{group_id}/expenses", tags=["expenses"])
++
++IdempotencyKey = Header(
++    default=None, alias="Idempotency-Key", min_length=1, max_length=100
++)
++
++
++@router.post("", status_code=status.HTTP_201_CREATED)
++async def create_expense(
++    group_id: uuid.UUID,
++    body: ExpenseBody,
++    idempotency_key: str | None = IdempotencyKey,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> Response:
++    return await ExpenseService(session).create(
++        group_id, user.id, body, idempotency_key
++    )
++
++
++@router.get("")
++async def list_expenses(
++    group_id: uuid.UUID,
++    skip: int = Query(default=0, ge=0),
++    limit: int = Query(default=20, ge=1, le=100),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> dict[str, Any]:
++    return await ExpenseService(session).list_expenses(group_id, user.id, skip, limit)
++
++
++@router.get("/{expense_id}")
++async def get_expense(
++    group_id: uuid.UUID,
++    expense_id: uuid.UUID,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> dict[str, Any]:
++    return await ExpenseService(session).get(group_id, user.id, expense_id)
++
++
++@router.put("/{expense_id}")
++async def replace_expense(
++    group_id: uuid.UUID,
++    expense_id: uuid.UUID,
++    body: ExpenseReplaceBody,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> dict[str, Any]:
++    return await ExpenseService(session).replace(group_id, user.id, expense_id, body)
++
++
++@router.delete("/{expense_id}", status_code=status.HTTP_204_NO_CONTENT)
++async def delete_expense(
++    group_id: uuid.UUID,
++    expense_id: uuid.UUID,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> Response:
++    await ExpenseService(session).delete(group_id, user.id, expense_id)
++    return Response(status_code=status.HTTP_204_NO_CONTENT)
++
++
++@router.get("/{expense_id}/history")
++async def expense_history(
++    group_id: uuid.UUID,
++    expense_id: uuid.UUID,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> list[dict[str, Any]]:
++    return await ExpenseService(session).history(group_id, user.id, expense_id)
++
++
++@router.post("/{expense_id}/revert")
++async def revert_expense(
++    group_id: uuid.UUID,
++    expense_id: uuid.UUID,
++    body: RevertBody,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> dict[str, Any]:
++    return await ExpenseService(session).revert(group_id, user.id, expense_id, body)
+diff --git a/src/api/v1/endpoints/groups.py b/src/api/v1/endpoints/groups.py
+new file mode 100644
+index 0000000..18602c1
+--- /dev/null
++++ b/src/api/v1/endpoints/groups.py
+@@ -0,0 +1,89 @@
++import uuid
++from datetime import date
++from typing import Any
++
++from fastapi import APIRouter, Depends, Query, Response, status
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.api.dependencies import get_current_user
++from src.db.session import get_db
++from src.models.user import User
++from src.schemas.groups import CloseBody, GroupCreate, MemberAdd
++from src.services.group_service import GroupService
++
++router = APIRouter(prefix="/groups", tags=["groups"])
++
++
++@router.post("", status_code=status.HTTP_201_CREATED)
++async def create_group(
++    body: GroupCreate,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> dict[str, Any]:
++    return await GroupService(session).create(user, body.name, body.currency)
++
++
++@router.get("/{group_id}")
++async def get_group(
++    group_id: uuid.UUID,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> dict[str, Any]:
++    return await GroupService(session).get(group_id, user.id)
++
++
++@router.post("/{group_id}/members", status_code=status.HTTP_201_CREATED)
++async def add_member(
++    group_id: uuid.UUID,
++    body: MemberAdd,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> dict[str, Any]:
++    return await GroupService(session).add_member(group_id, user.id, body.email)
++
++
++@router.delete(
++    "/{group_id}/members/{member_id}", status_code=status.HTTP_204_NO_CONTENT
++)
++async def remove_member(
++    group_id: uuid.UUID,
++    member_id: uuid.UUID,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> Response:
++    await GroupService(session).remove_member(group_id, user.id, member_id)
++    return Response(status_code=status.HTTP_204_NO_CONTENT)
++
++
++@router.post("/{group_id}/close")
++async def close_books(
++    group_id: uuid.UUID,
++    body: CloseBody,
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> dict[str, Any]:
++    return await GroupService(session).close(group_id, user.id, body.through)
++
++
++@router.get("/{group_id}/balances")
++async def get_balances(
++    group_id: uuid.UUID,
++    as_of: date | None = Query(default=None),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> dict[str, Any]:
++    return await GroupService(session).balances(group_id, user.id, as_of)
++
++
++@router.get("/{group_id}/statement")
++async def get_statement(
++    group_id: uuid.UUID,
++    user_id: uuid.UUID = Query(),
++    from_date: date = Query(alias="from"),
++    to_date: date = Query(alias="to"),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> dict[str, Any]:
++    return await GroupService(session).statement(
++        group_id, user.id, user_id, from_date, to_date
++    )
+diff --git a/src/api/v1/endpoints/settlements.py b/src/api/v1/endpoints/settlements.py
+new file mode 100644
+index 0000000..5a8b7c8
+--- /dev/null
++++ b/src/api/v1/endpoints/settlements.py
+@@ -0,0 +1,28 @@
++import uuid
++
++from fastapi import APIRouter, Depends, Header
++from fastapi.responses import Response
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.api.dependencies import get_current_user
++from src.db.session import get_db
++from src.models.user import User
++from src.schemas.expenses import SettlementBody
++from src.services.settlement_service import SettlementService
++
++router = APIRouter(prefix="/groups/{group_id}/settlements", tags=["settlements"])
++
++
++@router.post("")
++async def create_settlement(
++    group_id: uuid.UUID,
++    body: SettlementBody,
++    idempotency_key: str | None = Header(
++        default=None, alias="Idempotency-Key", min_length=1, max_length=100
++    ),
++    user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> Response:
++    return await SettlementService(session).create(
++        group_id, user.id, body, idempotency_key
++    )
+diff --git a/src/api/v1/router.py b/src/api/v1/router.py
+index 023df5c..d8b27c1 100644
+--- a/src/api/v1/router.py
++++ b/src/api/v1/router.py
+@@ -1,6 +1,12 @@
+ from fastapi import APIRouter
+ 
+ from src.api.v1.endpoints.auth import router as auth_router
++from src.api.v1.endpoints.expenses import router as expenses_router
++from src.api.v1.endpoints.groups import router as groups_router
++from src.api.v1.endpoints.settlements import router as settlements_router
+ 
+ v1_router = APIRouter(prefix="/api/v1")
+ v1_router.include_router(auth_router)
++v1_router.include_router(groups_router)
++v1_router.include_router(expenses_router)
++v1_router.include_router(settlements_router)
+diff --git a/src/core/api_error.py b/src/core/api_error.py
+new file mode 100644
+index 0000000..2ace50e
+--- /dev/null
++++ b/src/core/api_error.py
+@@ -0,0 +1,15 @@
++from fastapi import Request
++from fastapi.responses import JSONResponse
++
++
++class ApiError(Exception):
++    """A domain error that maps directly to an HTTP status and a detail message."""
++
++    def __init__(self, status_code: int, detail: str) -> None:
++        super().__init__(detail)
++        self.status_code = status_code
++        self.detail = detail
++
++
++async def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
++    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+diff --git a/src/core/money.py b/src/core/money.py
+new file mode 100644
+index 0000000..5f7a363
+--- /dev/null
++++ b/src/core/money.py
+@@ -0,0 +1,44 @@
++import math
++import re
++from fractions import Fraction
++
++RATE_SCALE = 1_000_000  # rates are stored as integers in millionths
++_RATE_PATTERN = re.compile(r"[0-9]+(\.[0-9]{1,6})?")
++
++
++def parse_rate(text: str) -> int:
++    """Parse a positive decimal string with at most 6 decimals into millionths."""
++    if not _RATE_PATTERN.fullmatch(text):
++        raise ValueError("invalid rate")
++    scaled = Fraction(text) * RATE_SCALE
++    if scaled.denominator != 1 or scaled <= 0:
++        raise ValueError("invalid rate")
++    return int(scaled)
++
++
++def format_rate(rate_micro: int) -> str:
++    return f"{rate_micro // RATE_SCALE}.{rate_micro % RATE_SCALE:06d}"
++
++
++def convert_to_group(amount_cents: int, rate_micro: int) -> int:
++    """amount * rate, rounded to the nearest cent with halves going up."""
++    exact = Fraction(amount_cents * rate_micro, RATE_SCALE)
++    return math.floor(exact + Fraction(1, 2))
++
++
++def allocate(total: int, weights: list[Fraction]) -> list[int]:
++    """Split ``total`` cents in proportion to ``weights`` using largest remainders.
++
++    Each part is rounded down; the leftover cents go one each to the parts that
++    lost the largest fraction of a cent, with ties going to the earlier part.
++    """
++    weight_sum = sum(weights, Fraction(0))
++    if weight_sum <= 0:
++        raise ValueError("weights must add up to more than zero")
++    exact = [total * weight / weight_sum for weight in weights]
++    result = [math.floor(part) for part in exact]
++    leftover = total - sum(result)
++    order = sorted(range(len(weights)), key=lambda i: (-(exact[i] - result[i]), i))
++    for index in order[:leftover]:
++        result[index] += 1
++    return result
+diff --git a/src/main.py b/src/main.py
+index a0f8d75..97e78f1 100644
+--- a/src/main.py
++++ b/src/main.py
+@@ -1,10 +1,11 @@
+-from contextlib import asynccontextmanager
+ from collections.abc import AsyncGenerator
++from contextlib import asynccontextmanager
+ 
+ from fastapi import FastAPI
+ from fastapi.middleware.cors import CORSMiddleware
+ 
+ from src.api.v1.router import v1_router
++from src.core.api_error import ApiError, api_error_handler
+ from src.core.config import settings
+ from src.core.exceptions import (
+     EmailAlreadyRegisteredError,
+@@ -36,5 +37,6 @@ app.add_middleware(
+ app.add_exception_handler(EmailAlreadyRegisteredError, email_already_registered_handler)  # type: ignore[arg-type]
+ app.add_exception_handler(InvalidCredentialsError, invalid_credentials_handler)  # type: ignore[arg-type]
+ app.add_exception_handler(InactiveAccountError, inactive_account_handler)  # type: ignore[arg-type]
++app.add_exception_handler(ApiError, api_error_handler)  # type: ignore[arg-type]
+ 
+ app.include_router(v1_router)
+diff --git a/src/models/__init__.py b/src/models/__init__.py
+index e69de29..91602ab 100644
+--- a/src/models/__init__.py
++++ b/src/models/__init__.py
+@@ -0,0 +1,6 @@
++# Importing every model here registers its table on Base.metadata.
++from src.models.expense import Expense, ExpenseHistory  # noqa: F401
++from src.models.group import Group, GroupMember  # noqa: F401
++from src.models.idempotency import IdempotencyRecord  # noqa: F401
++from src.models.settlement import Settlement  # noqa: F401
++from src.models.user import User  # noqa: F401
+diff --git a/src/models/expense.py b/src/models/expense.py
+new file mode 100644
+index 0000000..29b69e5
+--- /dev/null
++++ b/src/models/expense.py
+@@ -0,0 +1,64 @@
++import uuid
++from datetime import date
++
++from sqlalchemy import (
++    JSON,
++    BigInteger,
++    Boolean,
++    Date,
++    ForeignKey,
++    Integer,
++    String,
++    UniqueConstraint,
++    Uuid,
++)
++from sqlalchemy.orm import Mapped, mapped_column
++
++from src.db.base import Base
++
++
++class Expense(Base):
++    __tablename__ = "expenses"
++
++    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
++    id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, unique=True, nullable=False, default=uuid.uuid4
++    )
++    group_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("groups.id"), nullable=False, index=True
++    )
++    description: Mapped[str] = mapped_column(String(200), nullable=False)
++    amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
++    currency: Mapped[str] = mapped_column(String(3), nullable=False)
++    rate_micro: Mapped[int] = mapped_column(BigInteger, nullable=False)
++    group_amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
++    spent_on: Mapped[date] = mapped_column(Date, nullable=False)
++    # Lists of {"user_id": str, "amount_cents": int} in the group's currency.
++    paid_by: Mapped[list[dict[str, object]]] = mapped_column(JSON, nullable=False)
++    shares: Mapped[list[dict[str, object]]] = mapped_column(JSON, nullable=False)
++    created_by: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("users.id"), nullable=False
++    )
++    version: Mapped[int] = mapped_column(Integer, nullable=False)
++    deleted: Mapped[bool] = mapped_column(
++        Boolean, nullable=False, default=False, server_default="0"
++    )
++
++
++class ExpenseHistory(Base):
++    __tablename__ = "expense_history"
++    __table_args__ = (
++        UniqueConstraint("expense_id", "version", name="uq_expense_history_version"),
++    )
++
++    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
++    expense_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("expenses.id"), nullable=False, index=True
++    )
++    version: Mapped[int] = mapped_column(Integer, nullable=False)
++    action: Mapped[str] = mapped_column(String(16), nullable=False)
++    changed_by: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("users.id"), nullable=False
++    )
++    # The expense as returned at this version; null once deleted.
++    expense: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
+diff --git a/src/models/group.py b/src/models/group.py
+new file mode 100644
+index 0000000..65eed8b
+--- /dev/null
++++ b/src/models/group.py
+@@ -0,0 +1,39 @@
++import uuid
++from datetime import date
++
++from sqlalchemy import Date, ForeignKey, Integer, String, UniqueConstraint, Uuid
++from sqlalchemy.orm import Mapped, mapped_column
++
++from src.db.base import Base
++
++
++class Group(Base):
++    __tablename__ = "groups"
++
++    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
++    name: Mapped[str] = mapped_column(String(100), nullable=False)
++    currency: Mapped[str] = mapped_column(String(3), nullable=False)
++    owner_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("users.id"), nullable=False
++    )
++    closed_through: Mapped[date | None] = mapped_column(Date, nullable=True)
++    # Bumped by every write so concurrent writers to a group queue up on its row.
++    lock_counter: Mapped[int] = mapped_column(
++        Integer, nullable=False, default=0, server_default="0"
++    )
++
++
++class GroupMember(Base):
++    __tablename__ = "group_members"
++    __table_args__ = (
++        UniqueConstraint("group_id", "user_id", name="uq_group_members_group_user"),
++    )
++
++    # Increasing key that records join order; a rejoining member gets a new one.
++    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
++    group_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("groups.id"), nullable=False, index=True
++    )
++    user_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("users.id"), nullable=False
++    )
+diff --git a/src/models/idempotency.py b/src/models/idempotency.py
+new file mode 100644
+index 0000000..3fc1ced
+--- /dev/null
++++ b/src/models/idempotency.py
+@@ -0,0 +1,27 @@
++import uuid
++
++from sqlalchemy import ForeignKey, Integer, String, Text, UniqueConstraint, Uuid
++from sqlalchemy.orm import Mapped, mapped_column
++
++from src.db.base import Base
++
++
++class IdempotencyRecord(Base):
++    __tablename__ = "idempotency_records"
++    __table_args__ = (
++        UniqueConstraint(
++            "user_id", "group_id", "scope", "key", name="uq_idempotency_records_key"
++        ),
++    )
++
++    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
++    user_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("users.id"), nullable=False
++    )
++    group_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("groups.id"), nullable=False
++    )
++    scope: Mapped[str] = mapped_column(String(50), nullable=False)
++    key: Mapped[str] = mapped_column(String(100), nullable=False)
++    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
++    response_body: Mapped[str] = mapped_column(Text, nullable=False)
+diff --git a/src/models/settlement.py b/src/models/settlement.py
+new file mode 100644
+index 0000000..1cb6ed8
+--- /dev/null
++++ b/src/models/settlement.py
+@@ -0,0 +1,30 @@
++import uuid
++from datetime import date
++
++from sqlalchemy import BigInteger, Date, ForeignKey, Integer, Uuid
++from sqlalchemy.orm import Mapped, mapped_column
++
++from src.db.base import Base
++
++
++class Settlement(Base):
++    __tablename__ = "settlements"
++
++    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
++    id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, unique=True, nullable=False, default=uuid.uuid4
++    )
++    group_id: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("groups.id"), nullable=False, index=True
++    )
++    from_user: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("users.id"), nullable=False
++    )
++    to_user: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("users.id"), nullable=False
++    )
++    amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
++    settled_on: Mapped[date] = mapped_column(Date, nullable=False)
++    created_by: Mapped[uuid.UUID] = mapped_column(
++        Uuid, ForeignKey("users.id"), nullable=False
++    )
+diff --git a/src/schemas/expenses.py b/src/schemas/expenses.py
+new file mode 100644
+index 0000000..0bfb0dd
+--- /dev/null
++++ b/src/schemas/expenses.py
+@@ -0,0 +1,126 @@
++from datetime import date
++from decimal import Decimal
++from typing import Annotated, Literal
++from uuid import UUID
++
++from pydantic import BaseModel, Discriminator, Field, StrictInt, Tag, field_validator
++
++from src.schemas.groups import CURRENCY_PATTERN, strip_and_check_length
++
++PositiveInt = Annotated[StrictInt, Field(gt=0)]
++NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
++
++
++class PayerEntry(BaseModel):
++    user_id: UUID
++    amount_cents: PositiveInt
++
++
++class EqualEntry(BaseModel):
++    user_id: UUID
++
++
++class ShareEntry(BaseModel):
++    user_id: UUID
++    value: PositiveInt
++
++
++class PercentEntry(BaseModel):
++    user_id: UUID
++    value: Decimal
++
++    @field_validator("value")
++    @classmethod
++    def check_percent(cls, v: Decimal) -> Decimal:
++        if not v.is_finite() or v <= 0 or (v * 100) != (v * 100).to_integral_value():
++            raise ValueError("percent must be above 0 with at most 2 decimals")
++        return v
++
++
++class ExactEntry(BaseModel):
++    user_id: UUID
++    value: NonNegativeInt
++
++
++class EqualSplit(BaseModel):
++    method: Literal["equal"]
++    entries: list[EqualEntry]
++
++
++class SharesSplit(BaseModel):
++    method: Literal["shares"]
++    entries: list[ShareEntry]
++
++
++class PercentSplit(BaseModel):
++    method: Literal["percent"]
++    entries: list[PercentEntry]
++
++
++class ExactSplit(BaseModel):
++    method: Literal["exact"]
++    entries: list[ExactEntry]
++
++
++class BillItem(BaseModel):
++    name: str
++    amount_cents: PositiveInt
++    user_ids: list[UUID]
++
++    @field_validator("name")
++    @classmethod
++    def check_name(cls, v: str) -> str:
++        return strip_and_check_length(v, 1, 100, "item name")
++
++
++class ItemsSplit(BaseModel):
++    method: Literal["items"]
++    items: list[BillItem]
++    extra_cents: NonNegativeInt = 0
++
++
++def _split_tag(value: object) -> str:
++    if isinstance(value, dict):
++        return str(value.get("method"))
++    return str(getattr(value, "method", ""))
++
++
++Split = Annotated[
++    Annotated[EqualSplit, Tag("equal")]
++    | Annotated[SharesSplit, Tag("shares")]
++    | Annotated[PercentSplit, Tag("percent")]
++    | Annotated[ExactSplit, Tag("exact")]
++    | Annotated[ItemsSplit, Tag("items")],
++    Discriminator(_split_tag),
++]
++
++
++class ExpenseBody(BaseModel):
++    description: str
++    amount_cents: PositiveInt
++    spent_on: date | None = None
++    currency: str | None = Field(default=None, pattern=CURRENCY_PATTERN)
++    rate: str | None = None
++    paid_by: list[PayerEntry] | None = None
++    split: Split
++
++    @field_validator("description")
++    @classmethod
++    def check_description(cls, v: str) -> str:
++        return strip_and_check_length(v, 1, 200, "description")
++
++
++class ExpenseReplaceBody(ExpenseBody):
++    version: StrictInt
++
++
++class RevertBody(BaseModel):
++    to_version: PositiveInt
++    version: PositiveInt
++
++
++class SettlementBody(BaseModel):
++    from_user: UUID
++    to_user: UUID
++    amount_cents: PositiveInt
++    settled_on: date | None = None
+diff --git a/src/schemas/groups.py b/src/schemas/groups.py
+new file mode 100644
+index 0000000..0768b57
+--- /dev/null
++++ b/src/schemas/groups.py
+@@ -0,0 +1,35 @@
++from datetime import date
++
++from pydantic import BaseModel, EmailStr, Field, field_validator
++
++CURRENCY_PATTERN = r"^[A-Z]{3}$"
++
++
++def strip_and_check_length(value: str, low: int, high: int, label: str) -> str:
++    stripped = value.strip()
++    if not low <= len(stripped) <= high:
++        raise ValueError(f"{label} must be {low} to {high} characters")
++    return stripped
++
++
++class GroupCreate(BaseModel):
++    name: str
++    currency: str = Field(pattern=CURRENCY_PATTERN)
++
++    @field_validator("name")
++    @classmethod
++    def check_name(cls, v: str) -> str:
++        return strip_and_check_length(v, 1, 100, "name")
++
++
++class MemberAdd(BaseModel):
++    email: EmailStr
++
++    @field_validator("email")
++    @classmethod
++    def normalise_email(cls, v: str) -> str:
++        return v.lower().strip()
++
++
++class CloseBody(BaseModel):
++    through: date
+diff --git a/src/services/expense_rules.py b/src/services/expense_rules.py
+new file mode 100644
+index 0000000..ccfaa76
+--- /dev/null
++++ b/src/services/expense_rules.py
+@@ -0,0 +1,160 @@
++"""Pure rules turning an expense request into amounts in the group's currency."""
++
++import uuid
++from datetime import date, datetime, timezone
++from decimal import Decimal
++from fractions import Fraction
++from typing import Any
++
++from src.core.api_error import ApiError
++from src.core.money import RATE_SCALE, allocate, convert_to_group, parse_rate
++from src.schemas.expenses import (
++    BillItem,
++    EqualSplit,
++    ExactSplit,
++    ExpenseBody,
++    ItemsSplit,
++    PercentSplit,
++    SharesSplit,
++)
++
++
++def _invalid(message: str) -> ApiError:
++    return ApiError(422, message)
++
++
++def _check_people(ids: list[uuid.UUID], members: set[uuid.UUID], label: str) -> None:
++    if not ids:
++        raise _invalid(f"{label} must name at least one person")
++    if len(set(ids)) != len(ids):
++        raise _invalid(f"{label} names someone more than once")
++    if not set(ids) <= members:
++        raise _invalid(f"{label} names someone who is not a group member")
++
++
++def _item_weights(
++    items: list[BillItem], extra: int, members: set[uuid.UUID]
++) -> tuple[list[tuple[uuid.UUID, Fraction]], int]:
++    if not items:
++        raise _invalid("a bill needs at least one item")
++    per_person: dict[uuid.UUID, Fraction] = {}
++    items_total = 0
++    for item in items:
++        _check_people(item.user_ids, members, "item")
++        items_total += item.amount_cents
++        for user_id in item.user_ids:
++            per_person[user_id] = per_person.get(user_id, Fraction(0)) + Fraction(
++                item.amount_cents, len(item.user_ids)
++            )
++    # Extra cents (tax, tip) follow each person's share of the items.
++    weights = [
++        (user_id, part + Fraction(extra, items_total) * part)
++        for user_id, part in per_person.items()
++    ]
++    return weights, items_total
++
++
++def split_weights(
++    split: Any, amount_cents: int, members: set[uuid.UUID]
++) -> list[tuple[uuid.UUID, Fraction]]:
++    """Each sharer with a weight; weights add up to the amount (or 100 for percent)."""
++    if isinstance(split, EqualSplit):
++        ids = [entry.user_id for entry in split.entries]
++        _check_people(ids, members, "split")
++        return [(user_id, Fraction(1)) for user_id in ids]
++    if isinstance(split, SharesSplit):
++        ids = [entry.user_id for entry in split.entries]
++        _check_people(ids, members, "split")
++        return [(entry.user_id, Fraction(entry.value)) for entry in split.entries]
++    if isinstance(split, PercentSplit):
++        ids = [entry.user_id for entry in split.entries]
++        _check_people(ids, members, "split")
++        if sum((entry.value for entry in split.entries), Decimal(0)) != Decimal(100):
++            raise _invalid("percentages must add up to exactly 100")
++        return [(entry.user_id, Fraction(entry.value)) for entry in split.entries]
++    if isinstance(split, ExactSplit):
++        ids = [entry.user_id for entry in split.entries]
++        _check_people(ids, members, "split")
++        if sum(entry.value for entry in split.entries) != amount_cents:
++            raise _invalid("exact amounts must add up to the expense amount")
++        return [(entry.user_id, Fraction(entry.value)) for entry in split.entries]
++    if isinstance(split, ItemsSplit):
++        if (
++            split.items
++            and sum(item.amount_cents for item in split.items) + split.extra_cents
++            != amount_cents
++        ):
++            raise _invalid("bill items and extra must add up to the expense amount")
++        weights, _ = _item_weights(split.items, split.extra_cents, members)
++        return weights
++    raise _invalid("unknown split method")
++
++
++def build_expense_values(
++    body: ExpenseBody,
++    group_currency: str,
++    caller_id: uuid.UUID,
++    members: list[uuid.UUID],
++) -> dict[str, Any]:
++    """Validate an expense request and work out its amounts in the group's currency."""
++    member_set = set(members)
++    currency = body.currency or group_currency
++    if currency == group_currency:
++        if body.rate is not None:
++            raise _invalid("rate is not allowed for the group's own currency")
++        rate_micro = RATE_SCALE
++    else:
++        if body.rate is None:
++            raise _invalid("rate is required for a currency other than the group's")
++        try:
++            rate_micro = parse_rate(body.rate)
++        except ValueError:
++            raise _invalid(
++                "rate must be a positive decimal with at most 6 decimals"
++            ) from None
++
++    group_amount = convert_to_group(body.amount_cents, rate_micro)
++    if group_amount <= 0:
++        raise _invalid("the amount converts to zero cents in the group's currency")
++
++    if body.paid_by is None:
++        paid = [(caller_id, body.amount_cents)]
++    else:
++        paid = [(payer.user_id, payer.amount_cents) for payer in body.paid_by]
++        _check_people([user_id for user_id, _ in paid], member_set, "paid_by")
++        if sum(amount for _, amount in paid) != body.amount_cents:
++            raise _invalid("payers must add up to the expense amount")
++
++    weights = split_weights(body.split, body.amount_cents, member_set)
++    paid_amounts = allocate(group_amount, [Fraction(amount) for _, amount in paid])
++    share_amounts = allocate(group_amount, [weight for _, weight in weights])
++    return {
++        "description": body.description,
++        "amount_cents": body.amount_cents,
++        "currency": currency,
++        "rate_micro": rate_micro,
++        "group_amount_cents": group_amount,
++        "spent_on": body.spent_on or datetime.now(timezone.utc).date(),
++        "paid_by": [
++            {"user_id": str(user_id), "amount_cents": cents}
++            for (user_id, _), cents in zip(paid, paid_amounts, strict=True)
++        ],
++        "shares": [
++            {"user_id": str(user_id), "amount_cents": cents}
++            for (user_id, _), cents in zip(weights, share_amounts, strict=True)
++        ],
++    }
++
++
++def values_from_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
++    """Stored expense values from a history snapshot, as returned at that version."""
++    return {
++        "description": snapshot["description"],
++        "amount_cents": snapshot["amount_cents"],
++        "currency": snapshot["currency"],
++        "rate_micro": parse_rate(snapshot["rate"]),
++        "group_amount_cents": snapshot["group_amount_cents"],
++        "spent_on": date.fromisoformat(snapshot["spent_on"]),
++        "paid_by": snapshot["paid_by"],
++        "shares": snapshot["shares"],
++    }
+diff --git a/src/services/expense_service.py b/src/services/expense_service.py
+new file mode 100644
+index 0000000..d0b2a27
+--- /dev/null
++++ b/src/services/expense_service.py
+@@ -0,0 +1,262 @@
++import uuid
++from typing import Any
++
++from fastapi import Response
++from sqlalchemy import func, select
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.core.api_error import ApiError
++from src.core.money import format_rate
++from src.models.expense import Expense, ExpenseHistory
++from src.models.group import Group
++from src.schemas.expenses import ExpenseBody, ExpenseReplaceBody, RevertBody
++from src.services.expense_rules import build_expense_values, values_from_snapshot
++from src.services.group_service import (
++    ensure_open,
++    get_member_ids,
++    lock_group_for_member,
++    require_member,
++)
++from src.services.idempotency import (
++    SCOPE_EXPENSE,
++    encode_body,
++    json_response,
++    remember_response,
++    replay_if_known,
++    request_hash,
++)
++from src.services.tx import write_transaction
++
++ACTION_CREATED = "created"
++ACTION_REPLACED = "replaced"
++ACTION_DELETED = "deleted"
++ACTION_REVERTED = "reverted"
++
++
++def expense_payload(expense: Expense) -> dict[str, Any]:
++    return {
++        "id": str(expense.id),
++        "description": expense.description,
++        "amount_cents": expense.amount_cents,
++        "currency": expense.currency,
++        "rate": format_rate(expense.rate_micro),
++        "group_amount_cents": expense.group_amount_cents,
++        "spent_on": expense.spent_on.isoformat(),
++        "paid_by": list(expense.paid_by),
++        "shares": list(expense.shares),
++        "created_by": str(expense.created_by),
++        "version": expense.version,
++    }
++
++
++def _ensure_may_modify(group: Group, expense: Expense, caller_id: uuid.UUID) -> None:
++    if caller_id not in (expense.created_by, group.owner_id):
++        raise ApiError(403, "Only the creator or the owner can change this expense")
++
++
++def _people_on(
++    paid_by: list[dict[str, Any]], shares: list[dict[str, Any]]
++) -> set[uuid.UUID]:
++    return {uuid.UUID(str(entry["user_id"])) for entry in [*paid_by, *shares]}
++
++
++def _ensure_people_current(expense: Expense, members: set[uuid.UUID]) -> None:
++    if not _people_on(expense.paid_by, expense.shares) <= members:
++        raise ApiError(409, "Someone on this expense is no longer a group member")
++
++
++def _apply(expense: Expense, values: dict[str, Any]) -> None:
++    for name, value in values.items():
++        setattr(expense, name, value)
++
++
++class ExpenseService:
++    def __init__(self, session: AsyncSession) -> None:
++        self._session = session
++
++    async def _load(
++        self, group_id: uuid.UUID, expense_id: uuid.UUID, include_deleted: bool = False
++    ) -> Expense:
++        query = select(Expense).where(
++            Expense.group_id == group_id, Expense.id == expense_id
++        )
++        if not include_deleted:
++            query = query.where(Expense.deleted.is_(False))
++        expense = await self._session.scalar(query)
++        if expense is None:
++            raise ApiError(404, "Expense not found")
++        return expense
++
++    def _record(
++        self,
++        expense: Expense,
++        action: str,
++        changed_by: uuid.UUID,
++        payload: dict[str, Any] | None,
++    ) -> None:
++        self._session.add(
++            ExpenseHistory(
++                expense_id=expense.id,
++                version=expense.version,
++                action=action,
++                changed_by=changed_by,
++                expense=payload,
++            )
++        )
++
++    @write_transaction
++    async def create(
++        self,
++        group_id: uuid.UUID,
++        caller_id: uuid.UUID,
++        body: ExpenseBody,
++        key: str | None,
++    ) -> Response:
++        group = await lock_group_for_member(self._session, group_id, caller_id)
++        body_hash = request_hash(body)
++        replay = await replay_if_known(
++            self._session, caller_id, group_id, SCOPE_EXPENSE, key, body_hash
++        )
++        if replay is not None:
++            return replay
++        members = await get_member_ids(self._session, group_id)
++        values = build_expense_values(body, group.currency, caller_id, members)
++        ensure_open(group, values["spent_on"])
++        expense = Expense(
++            id=uuid.uuid4(),
++            group_id=group_id,
++            created_by=caller_id,
++            version=1,
++            deleted=False,
++            **values,
++        )
++        self._session.add(expense)
++        payload = expense_payload(expense)
++        self._record(expense, ACTION_CREATED, caller_id, payload)
++        text = encode_body(payload)
++        remember_response(
++            self._session, caller_id, group_id, SCOPE_EXPENSE, key, body_hash, text
++        )
++        return json_response(text, 201)
++
++    async def get(
++        self, group_id: uuid.UUID, caller_id: uuid.UUID, expense_id: uuid.UUID
++    ) -> dict[str, Any]:
++        await require_member(self._session, group_id, caller_id)
++        return expense_payload(await self._load(group_id, expense_id))
++
++    async def list_expenses(
++        self, group_id: uuid.UUID, caller_id: uuid.UUID, skip: int, limit: int
++    ) -> dict[str, Any]:
++        await require_member(self._session, group_id, caller_id)
++        base = select(Expense).where(
++            Expense.group_id == group_id, Expense.deleted.is_(False)
++        )
++        total = await self._session.scalar(
++            select(func.count()).select_from(base.subquery())
++        )
++        rows = await self._session.execute(
++            base.order_by(Expense.spent_on.desc(), Expense.seq.desc())
++            .offset(skip)
++            .limit(limit)
++        )
++        return {
++            "items": [expense_payload(e) for e in rows.scalars().all()],
++            "total": total or 0,
++            "skip": skip,
++            "limit": limit,
++        }
++
++    @write_transaction
++    async def replace(
++        self,
++        group_id: uuid.UUID,
++        caller_id: uuid.UUID,
++        expense_id: uuid.UUID,
++        body: ExpenseReplaceBody,
++    ) -> dict[str, Any]:
++        group = await lock_group_for_member(self._session, group_id, caller_id)
++        expense = await self._load(group_id, expense_id)
++        _ensure_may_modify(group, expense, caller_id)
++        members = await get_member_ids(self._session, group_id)
++        values = build_expense_values(body, group.currency, caller_id, members)
++        if body.version != expense.version:
++            raise ApiError(409, "The expense has changed since you read it")
++        ensure_open(group, expense.spent_on, values["spent_on"])
++        _ensure_people_current(expense, set(members))
++        _apply(expense, values)
++        expense.version += 1
++        payload = expense_payload(expense)
++        self._record(expense, ACTION_REPLACED, caller_id, payload)
++        return payload
++
++    @write_transaction
++    async def delete(
++        self, group_id: uuid.UUID, caller_id: uuid.UUID, expense_id: uuid.UUID
++    ) -> None:
++        group = await lock_group_for_member(self._session, group_id, caller_id)
++        expense = await self._load(group_id, expense_id)
++        _ensure_may_modify(group, expense, caller_id)
++        ensure_open(group, expense.spent_on)
++        _ensure_people_current(
++            expense, set(await get_member_ids(self._session, group_id))
++        )
++        expense.deleted = True
++        expense.version += 1
++        self._record(expense, ACTION_DELETED, caller_id, None)
++
++    async def history(
++        self, group_id: uuid.UUID, caller_id: uuid.UUID, expense_id: uuid.UUID
++    ) -> list[dict[str, Any]]:
++        await require_member(self._session, group_id, caller_id)
++        await self._load(group_id, expense_id, include_deleted=True)
++        rows = await self._session.execute(
++            select(ExpenseHistory)
++            .where(ExpenseHistory.expense_id == expense_id)
++            .order_by(ExpenseHistory.version)
++        )
++        return [
++            {
++                "version": row.version,
++                "action": row.action,
++                "changed_by": str(row.changed_by),
++                "expense": row.expense,
++            }
++            for row in rows.scalars().all()
++        ]
++
++    @write_transaction
++    async def revert(
++        self,
++        group_id: uuid.UUID,
++        caller_id: uuid.UUID,
++        expense_id: uuid.UUID,
++        body: RevertBody,
++    ) -> dict[str, Any]:
++        group = await lock_group_for_member(self._session, group_id, caller_id)
++        expense = await self._load(group_id, expense_id, include_deleted=True)
++        _ensure_may_modify(group, expense, caller_id)
++        if body.to_version == expense.version:
++            raise ApiError(422, "The expense is already at that version")
++        target = await self._session.scalar(
++            select(ExpenseHistory).where(
++                ExpenseHistory.expense_id == expense_id,
++                ExpenseHistory.version == body.to_version,
++            )
++        )
++        if target is None or target.action == ACTION_DELETED or target.expense is None:
++            raise ApiError(422, "That version cannot be reverted to")
++        if body.version != expense.version:
++            raise ApiError(409, "The expense has changed since you read it")
++        values = values_from_snapshot(target.expense)
++        members = set(await get_member_ids(self._session, group_id))
++        if not _people_on(values["paid_by"], values["shares"]) <= members:
++            raise ApiError(409, "Someone on that version is no longer a group member")
++        ensure_open(group, expense.spent_on, values["spent_on"])
++        _ensure_people_current(expense, members)
++        _apply(expense, values)
++        expense.deleted = False
++        expense.version += 1
++        payload = expense_payload(expense)
++        self._record(expense, ACTION_REVERTED, caller_id, payload)
++        return payload
+diff --git a/src/services/group_service.py b/src/services/group_service.py
+new file mode 100644
+index 0000000..a903433
+--- /dev/null
++++ b/src/services/group_service.py
+@@ -0,0 +1,260 @@
++import uuid
++from datetime import date, datetime, timedelta, timezone
++from typing import Any
++
++from sqlalchemy import select, update
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.core.api_error import ApiError
++from src.models.expense import Expense
++from src.models.group import Group, GroupMember
++from src.models.settlement import Settlement
++from src.models.user import User
++from src.services.ledger import compute_balances, compute_transfers, statement_lines
++from src.services.tx import write_transaction
++
++
++def today_utc() -> date:
++    return datetime.now(timezone.utc).date()
++
++
++def group_not_found() -> ApiError:
++    return ApiError(404, "Group not found")
++
++
++async def lock_group(session: AsyncSession, group_id: uuid.UUID) -> Group:
++    """Serialise writers on a group.
++
++    The first statement of a write transaction bumps the group's row, so later
++    writers to the same group wait for this transaction to finish. Everything
++    read afterwards sees the latest committed state.
++    """
++    result = await session.execute(
++        update(Group)
++        .where(Group.id == group_id)
++        .values(lock_counter=Group.lock_counter + 1)
++        .execution_options(synchronize_session=False)
++    )
++    if result.rowcount != 1:  # type: ignore[attr-defined]
++        raise group_not_found()
++    session.expire_all()
++    group = await session.get(Group, group_id)
++    if group is None:
++        raise group_not_found()
++    return group
++
++
++async def require_member(
++    session: AsyncSession, group_id: uuid.UUID, user_id: uuid.UUID
++) -> None:
++    found = await session.scalar(
++        select(GroupMember.seq).where(
++            GroupMember.group_id == group_id, GroupMember.user_id == user_id
++        )
++    )
++    if found is None:
++        raise group_not_found()
++
++
++async def lock_group_for_member(
++    session: AsyncSession, group_id: uuid.UUID, user_id: uuid.UUID
++) -> Group:
++    group = await lock_group(session, group_id)
++    await require_member(session, group_id, user_id)
++    return group
++
++
++async def get_member_ids(session: AsyncSession, group_id: uuid.UUID) -> list[uuid.UUID]:
++    result = await session.execute(
++        select(GroupMember.user_id)
++        .where(GroupMember.group_id == group_id)
++        .order_by(GroupMember.seq)
++    )
++    return list(result.scalars().all())
++
++
++async def get_members_payload(
++    session: AsyncSession, group_id: uuid.UUID
++) -> list[dict[str, Any]]:
++    result = await session.execute(
++        select(GroupMember.user_id, User.email)
++        .join(User, User.id == GroupMember.user_id)
++        .where(GroupMember.group_id == group_id)
++        .order_by(GroupMember.seq)
++    )
++    return [
++        {"user_id": str(user_id), "email": email} for user_id, email in result.all()
++    ]
++
++
++def group_payload(group: Group, members: list[dict[str, Any]]) -> dict[str, Any]:
++    return {
++        "id": str(group.id),
++        "name": group.name,
++        "currency": group.currency,
++        "owner_id": str(group.owner_id),
++        "closed_through": group.closed_through.isoformat()
++        if group.closed_through
++        else None,
++        "members": members,
++    }
++
++
++def ensure_open(group: Group, *dates: date) -> None:
++    """Raise 409 if any date falls in a period the group has closed."""
++    if group.closed_through is None:
++        return
++    if any(day <= group.closed_through for day in dates):
++        raise ApiError(409, "The books are closed for that date")
++
++
++async def load_ledger(
++    session: AsyncSession, group_id: uuid.UUID, as_of: date | None = None
++) -> tuple[list[Expense], list[Settlement]]:
++    expense_query = select(Expense).where(
++        Expense.group_id == group_id, Expense.deleted.is_(False)
++    )
++    settlement_query = select(Settlement).where(Settlement.group_id == group_id)
++    if as_of is not None:
++        expense_query = expense_query.where(Expense.spent_on <= as_of)
++        settlement_query = settlement_query.where(Settlement.settled_on <= as_of)
++    expenses = await session.execute(
++        expense_query.order_by(Expense.spent_on, Expense.seq)
++    )
++    settlements = await session.execute(
++        settlement_query.order_by(Settlement.settled_on, Settlement.seq)
++    )
++    return list(expenses.scalars().all()), list(settlements.scalars().all())
++
++
++async def balances_as_of(
++    session: AsyncSession, group_id: uuid.UUID, as_of: date | None = None
++) -> tuple[list[uuid.UUID], dict[uuid.UUID, int]]:
++    members = await get_member_ids(session, group_id)
++    expenses, settlements = await load_ledger(session, group_id, as_of)
++    return members, compute_balances(members, expenses, settlements)
++
++
++class GroupService:
++    def __init__(self, session: AsyncSession) -> None:
++        self._session = session
++
++    @write_transaction
++    async def create(self, owner: User, name: str, currency: str) -> dict[str, Any]:
++        group = Group(
++            id=uuid.uuid4(),
++            name=name,
++            currency=currency,
++            owner_id=owner.id,
++            lock_counter=0,
++        )
++        self._session.add(group)
++        self._session.add(GroupMember(group_id=group.id, user_id=owner.id))
++        await self._session.flush()
++        return group_payload(group, await get_members_payload(self._session, group.id))
++
++    async def get(self, group_id: uuid.UUID, user_id: uuid.UUID) -> dict[str, Any]:
++        await require_member(self._session, group_id, user_id)
++        group = await self._session.get(Group, group_id)
++        if group is None:
++            raise group_not_found()
++        return group_payload(group, await get_members_payload(self._session, group_id))
++
++    @write_transaction
++    async def add_member(
++        self, group_id: uuid.UUID, caller_id: uuid.UUID, email: str
++    ) -> dict[str, Any]:
++        group = await lock_group_for_member(self._session, group_id, caller_id)
++        if group.owner_id != caller_id:
++            raise ApiError(403, "Only the owner can add members")
++        user = await self._session.scalar(
++            select(User).where(User.email == email, User.is_active.is_(True))
++        )
++        if user is None:
++            raise ApiError(404, "No registered user has that email address")
++        already = await self._session.scalar(
++            select(GroupMember.seq).where(
++                GroupMember.group_id == group_id, GroupMember.user_id == user.id
++            )
++        )
++        if already is not None:
++            raise ApiError(409, "That user is already a member")
++        self._session.add(GroupMember(group_id=group_id, user_id=user.id))
++        await self._session.flush()
++        return group_payload(group, await get_members_payload(self._session, group_id))
++
++    @write_transaction
++    async def remove_member(
++        self, group_id: uuid.UUID, caller_id: uuid.UUID, target_id: uuid.UUID
++    ) -> None:
++        group = await lock_group_for_member(self._session, group_id, caller_id)
++        if group.owner_id != caller_id and target_id != caller_id:
++            raise ApiError(403, "Only the owner can remove other members")
++        row = await self._session.scalar(
++            select(GroupMember).where(
++                GroupMember.group_id == group_id, GroupMember.user_id == target_id
++            )
++        )
++        if row is None:
++            raise ApiError(404, "That user is not a member of the group")
++        if target_id == group.owner_id:
++            raise ApiError(409, "The owner cannot be removed")
++        members, balances = await balances_as_of(self._session, group_id)
++        if balances.get(target_id, 0) != 0:
++            raise ApiError(409, "A member with a balance cannot be removed")
++        await self._session.delete(row)
++
++    @write_transaction
++    async def close(
++        self, group_id: uuid.UUID, caller_id: uuid.UUID, through: date
++    ) -> dict[str, Any]:
++        group = await lock_group_for_member(self._session, group_id, caller_id)
++        if group.owner_id != caller_id:
++            raise ApiError(403, "Only the owner can close the books")
++        if through >= today_utc():
++            raise ApiError(422, "The closing date must be before today")
++        if group.closed_through is not None and through <= group.closed_through:
++            raise ApiError(409, "The books are already closed through a later date")
++        group.closed_through = through
++        return group_payload(group, await get_members_payload(self._session, group_id))
++
++    async def balances(
++        self, group_id: uuid.UUID, caller_id: uuid.UUID, as_of: date | None
++    ) -> dict[str, Any]:
++        await require_member(self._session, group_id, caller_id)
++        members, balances = await balances_as_of(self._session, group_id, as_of)
++        return {
++            "balances": [
++                {"user_id": str(m), "balance_cents": balances.get(m, 0)}
++                for m in members
++            ],
++            "transfers": compute_transfers(members, balances),
++        }
++
++    async def statement(
++        self,
++        group_id: uuid.UUID,
++        caller_id: uuid.UUID,
++        user_id: uuid.UUID,
++        start: date,
++        end: date,
++    ) -> dict[str, Any]:
++        await require_member(self._session, group_id, caller_id)
++        if start > end:
++            raise ApiError(422, "from must not be after to")
++        members = await get_member_ids(self._session, group_id)
++        if user_id not in members:
++            raise ApiError(404, "That user is not a member of the group")
++        _, before = await balances_as_of(
++            self._session, group_id, start - timedelta(days=1)
++        )
++        expenses, settlements = await load_ledger(self._session, group_id, end)
++        closing = compute_balances(members, expenses, settlements)
++        lines = statement_lines(
++            user_id, before.get(user_id, 0), expenses, settlements, start
++        )
++        return {
++            "opening_cents": before.get(user_id, 0),
++            "lines": lines,
++            "closing_cents": closing.get(user_id, 0),
++        }
+diff --git a/src/services/idempotency.py b/src/services/idempotency.py
+new file mode 100644
+index 0000000..7958942
+--- /dev/null
++++ b/src/services/idempotency.py
+@@ -0,0 +1,80 @@
++import hashlib
++import json
++import uuid
++
++from fastapi import Response
++from pydantic import BaseModel
++from sqlalchemy import select
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.core.api_error import ApiError
++from src.models.idempotency import IdempotencyRecord
++
++SCOPE_EXPENSE = "expense.create"
++SCOPE_SETTLEMENT = "settlement.create"
++
++
++def encode_body(payload: dict[str, object]) -> str:
++    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
++
++
++def json_response(text: str, status_code: int) -> Response:
++    return Response(
++        content=text, status_code=status_code, media_type="application/json"
++    )
++
++
++def request_hash(body: BaseModel) -> str:
++    canonical = json.dumps(
++        body.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
++    )
++    return hashlib.sha256(canonical.encode()).hexdigest()
++
++
++async def replay_if_known(
++    session: AsyncSession,
++    user_id: uuid.UUID,
++    group_id: uuid.UUID,
++    scope: str,
++    key: str | None,
++    body_hash: str,
++) -> Response | None:
++    """Return the stored response for a repeated key, or None if the key is new."""
++    if key is None:
++        return None
++    record = await session.scalar(
++        select(IdempotencyRecord).where(
++            IdempotencyRecord.user_id == user_id,
++            IdempotencyRecord.group_id == group_id,
++            IdempotencyRecord.scope == scope,
++            IdempotencyRecord.key == key,
++        )
++    )
++    if record is None:
++        return None
++    if record.request_hash != body_hash:
++        raise ApiError(409, "Idempotency-Key was already used for a different request")
++    return json_response(record.response_body, 200)
++
++
++def remember_response(
++    session: AsyncSession,
++    user_id: uuid.UUID,
++    group_id: uuid.UUID,
++    scope: str,
++    key: str | None,
++    body_hash: str,
++    text: str,
++) -> None:
++    if key is None:
++        return
++    session.add(
++        IdempotencyRecord(
++            user_id=user_id,
++            group_id=group_id,
++            scope=scope,
++            key=key,
++            request_hash=body_hash,
++            response_body=text,
++        )
++    )
+diff --git a/src/services/ledger.py b/src/services/ledger.py
+new file mode 100644
+index 0000000..ee51bd5
+--- /dev/null
++++ b/src/services/ledger.py
+@@ -0,0 +1,133 @@
++"""Pure balance, transfer and statement arithmetic over expenses and settlements."""
++
++import uuid
++from collections.abc import Sequence
++from dataclasses import dataclass
++from datetime import date
++from typing import Any
++
++from src.models.expense import Expense
++from src.models.settlement import Settlement
++
++
++def compute_balances(
++    members: Sequence[uuid.UUID],
++    expenses: Sequence[Expense],
++    settlements: Sequence[Settlement],
++) -> dict[uuid.UUID, int]:
++    """Positive means the group owes the person; the balances always sum to zero."""
++    balances: dict[uuid.UUID, int] = {member: 0 for member in members}
++    for expense in expenses:
++        paid: list[Any] = expense.paid_by
++        shared: list[Any] = expense.shares
++        for entry in paid:
++            user_id = uuid.UUID(str(entry["user_id"]))
++            balances[user_id] = balances.get(user_id, 0) + int(entry["amount_cents"])
++        for entry in shared:
++            user_id = uuid.UUID(str(entry["user_id"]))
++            balances[user_id] = balances.get(user_id, 0) - int(entry["amount_cents"])
++    for settlement in settlements:
++        balances[settlement.from_user] = (
++            balances.get(settlement.from_user, 0) + settlement.amount_cents
++        )
++        balances[settlement.to_user] = (
++            balances.get(settlement.to_user, 0) - settlement.amount_cents
++        )
++    return balances
++
++
++def compute_transfers(
++    members: Sequence[uuid.UUID], balances: dict[uuid.UUID, int]
++) -> list[dict[str, Any]]:
++    """Greedy settle-up: the biggest debtor pays the biggest creditor."""
++    remaining = {member: balances.get(member, 0) for member in members}
++    transfers: list[dict[str, Any]] = []
++    while True:
++        debtors = [m for m in members if remaining[m] < 0]
++        creditors = [m for m in members if remaining[m] > 0]
++        if not debtors or not creditors:
++            return transfers
++        debtor = min(debtors, key=lambda m: remaining[m])
++        creditor = max(creditors, key=lambda m: remaining[m])
++        amount = min(-remaining[debtor], remaining[creditor])
++        transfers.append(
++            {"from_user": str(debtor), "to_user": str(creditor), "amount_cents": amount}
++        )
++        remaining[debtor] += amount
++        remaining[creditor] -= amount
++
++
++@dataclass
++class _Event:
++    day: date
++    kind_rank: int  # expenses sort before settlements on the same day
++    seq: int
++    line: dict[str, Any]
++
++
++def _change_for(entries: Sequence[Any], user_id: uuid.UUID) -> int | None:
++    for entry in entries:
++        if str(entry["user_id"]) == str(user_id):
++            return int(entry["amount_cents"])
++    return None
++
++
++def statement_lines(
++    user_id: uuid.UUID,
++    opening_cents: int,
++    expenses: Sequence[Expense],
++    settlements: Sequence[Settlement],
++    start: date,
++) -> list[dict[str, Any]]:
++    """One line per expense or settlement from ``start`` that involves the person."""
++    events: list[_Event] = []
++    for expense in expenses:
++        if expense.spent_on < start:
++            continue
++        paid = _change_for(expense.paid_by, user_id)
++        shared = _change_for(expense.shares, user_id)
++        if paid is None and shared is None:
++            continue
++        change = (paid or 0) - (shared or 0)
++        events.append(
++            _Event(
++                expense.spent_on,
++                0,
++                expense.seq,
++                {
++                    "date": expense.spent_on.isoformat(),
++                    "kind": "expense",
++                    "id": str(expense.id),
++                    "change_cents": change,
++                },
++            )
++        )
++    for settlement in settlements:
++        if settlement.settled_on < start:
++            continue
++        if settlement.from_user == user_id:
++            change = settlement.amount_cents
++        elif settlement.to_user == user_id:
++            change = -settlement.amount_cents
++        else:
++            continue
++        events.append(
++            _Event(
++                settlement.settled_on,
++                1,
++                settlement.seq,
++                {
++                    "date": settlement.settled_on.isoformat(),
++                    "kind": "settlement",
++                    "id": str(settlement.id),
++                    "change_cents": change,
++                },
++            )
++        )
++    events.sort(key=lambda e: (e.day, e.kind_rank, e.seq))
++    running = opening_cents
++    lines: list[dict[str, Any]] = []
++    for event in events:
++        running += event.line["change_cents"]
++        lines.append({**event.line, "balance_cents": running})
++    return lines
+diff --git a/src/services/settlement_service.py b/src/services/settlement_service.py
+new file mode 100644
+index 0000000..b7bf8c9
+--- /dev/null
++++ b/src/services/settlement_service.py
+@@ -0,0 +1,88 @@
++import uuid
++from typing import Any
++
++from fastapi import Response
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.core.api_error import ApiError
++from src.models.settlement import Settlement
++from src.schemas.expenses import SettlementBody
++from src.services.group_service import (
++    ensure_open,
++    get_member_ids,
++    load_ledger,
++    lock_group_for_member,
++    today_utc,
++)
++from src.services.idempotency import (
++    SCOPE_SETTLEMENT,
++    encode_body,
++    json_response,
++    remember_response,
++    replay_if_known,
++    request_hash,
++)
++from src.services.ledger import compute_balances
++from src.services.tx import write_transaction
++
++
++class SettlementService:
++    def __init__(self, session: AsyncSession) -> None:
++        self._session = session
++
++    @write_transaction
++    async def create(
++        self,
++        group_id: uuid.UUID,
++        caller_id: uuid.UUID,
++        body: SettlementBody,
++        key: str | None,
++    ) -> Response:
++        group = await lock_group_for_member(self._session, group_id, caller_id)
++        body_hash = request_hash(body)
++        replay = await replay_if_known(
++            self._session, caller_id, group_id, SCOPE_SETTLEMENT, key, body_hash
++        )
++        if replay is not None:
++            return replay
++        members = await get_member_ids(self._session, group_id)
++        if body.from_user == body.to_user:
++            raise ApiError(422, "A settlement needs two different people")
++        if body.from_user not in members or body.to_user not in members:
++            raise ApiError(422, "Both people must be current group members")
++        if caller_id not in (body.from_user, body.to_user):
++            raise ApiError(
++                403,
++                "Only the payer or the payee can record a settlement",
++            )
++        settled_on = body.settled_on or today_utc()
++        ensure_open(group, settled_on)
++        expenses, settlements = await load_ledger(self._session, group_id)
++        balances = compute_balances(members, expenses, settlements)
++        if body.amount_cents > -balances.get(body.from_user, 0):
++            raise ApiError(409, "The payer does not owe that much")
++        if body.amount_cents > balances.get(body.to_user, 0):
++            raise ApiError(409, "The payee is not owed that much")
++        settlement = Settlement(
++            id=uuid.uuid4(),
++            group_id=group_id,
++            from_user=body.from_user,
++            to_user=body.to_user,
++            amount_cents=body.amount_cents,
++            settled_on=settled_on,
++            created_by=caller_id,
++        )
++        self._session.add(settlement)
++        await self._session.flush()
++        payload: dict[str, Any] = {
++            "id": str(settlement.id),
++            "from_user": str(settlement.from_user),
++            "to_user": str(settlement.to_user),
++            "amount_cents": settlement.amount_cents,
++            "settled_on": settled_on.isoformat(),
++        }
++        text = encode_body(payload)
++        remember_response(
++            self._session, caller_id, group_id, SCOPE_SETTLEMENT, key, body_hash, text
++        )
++        return json_response(text, 201)
+diff --git a/src/services/tx.py b/src/services/tx.py
+new file mode 100644
+index 0000000..5e6fc9a
+--- /dev/null
++++ b/src/services/tx.py
+@@ -0,0 +1,27 @@
++import functools
++from collections.abc import Awaitable, Callable
++from typing import Any, TypeVar
++
++T = TypeVar("T")
++
++
++def write_transaction(
++    method: Callable[..., Awaitable[T]],
++) -> Callable[..., Awaitable[T]]:
++    """Commit a service method's work, or roll it back if it raises.
++
++    The method must take its session from ``self._session``.
++    """
++
++    @functools.wraps(method)
++    async def wrapper(self: Any, *args: Any, **kwargs: Any) -> T:
++        session = self._session
++        try:
++            result = await method(self, *args, **kwargs)
++            await session.commit()
++        except BaseException:
++            await session.rollback()
++            raise
++        return result
++
++    return wrapper
+diff --git a/tests/groups/__init__.py b/tests/groups/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/tests/groups/conftest.py b/tests/groups/conftest.py
+new file mode 100644
+index 0000000..a8b99b0
+--- /dev/null
++++ b/tests/groups/conftest.py
+@@ -0,0 +1,23 @@
++from collections.abc import AsyncIterator
++
++import pytest
++from sqlalchemy import text
++from sqlalchemy.ext.asyncio import AsyncSession
++
++
++@pytest.fixture(autouse=True)
++async def clean_group_tables(
++    db_session: AsyncSession, clean_users: None
++) -> AsyncIterator[None]:
++    """Empty the group tables after each test; runs before users are removed."""
++    yield
++    for table in (
++        "idempotency_records",
++        "settlements",
++        "expense_history",
++        "expenses",
++        "group_members",
++        "groups",
++    ):
++        await db_session.execute(text(f"DELETE FROM {table}"))
++    await db_session.commit()
+diff --git a/tests/groups/test_concurrency.py b/tests/groups/test_concurrency.py
+new file mode 100644
+index 0000000..8a74085
+--- /dev/null
++++ b/tests/groups/test_concurrency.py
+@@ -0,0 +1,87 @@
++import asyncio
++from collections.abc import AsyncIterator
++
++import pytest
++from httpx import ASGITransport, AsyncClient
++from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
++
++from src.db.session import get_db
++from src.main import app
++from tests.helpers_groups import (
++    add_member,
++    equal_expense,
++    new_group,
++    new_user,
++    post_expense,
++)
++
++
++@pytest.fixture
++async def concurrent_client(db_engine: AsyncEngine) -> AsyncIterator[AsyncClient]:
++    """Each request gets its own session, so requests really can overlap."""
++    maker = async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
++
++    async def per_request_session() -> AsyncIterator[AsyncSession]:
++        async with maker() as session:
++            yield session
++
++    app.dependency_overrides[get_db] = per_request_session
++    async with AsyncClient(
++        transport=ASGITransport(app=app), base_url="http://test"
++    ) as ac:
++        yield ac
++    app.dependency_overrides.clear()
++
++
++async def test_identical_keyed_expense_requests_create_exactly_one(
++    concurrent_client: AsyncClient,
++) -> None:
++    client = concurrent_client
++    owner_id, _, owner_h = await new_user(client, "owner")
++    bob_id, bob_email, _ = await new_user(client, "bob")
++    group = await new_group(client, owner_h)
++    gid = group["id"]
++    await add_member(client, owner_h, gid, bob_email)
++    body = equal_expense("Race", 100, [owner_id, bob_id])
++    headers = {**owner_h, "Idempotency-Key": "same-key"}
++    responses = await asyncio.gather(
++        *[
++            client.post(f"/api/v1/groups/{gid}/expenses", json=body, headers=headers)
++            for _ in range(5)
++        ]
++    )
++    statuses = sorted(r.status_code for r in responses)
++    assert statuses == [200, 200, 200, 200, 201]
++    assert len({r.text for r in responses}) == 1
++    listing = (
++        await client.get(f"/api/v1/groups/{gid}/expenses", headers=owner_h)
++    ).json()
++    assert listing["total"] == 1
++
++
++async def test_simultaneous_settlements_cannot_exceed_what_is_owed(
++    concurrent_client: AsyncClient,
++) -> None:
++    client = concurrent_client
++    owner_id, _, owner_h = await new_user(client, "owner")
++    bob_id, bob_email, _ = await new_user(client, "bob")
++    carol_id, carol_email, carol_h = await new_user(client, "carol")
++    group = await new_group(client, owner_h)
++    gid = group["id"]
++    await add_member(client, owner_h, gid, bob_email)
++    await add_member(client, owner_h, gid, carol_email)
++    await post_expense(
++        client, owner_h, gid, equal_expense("Dinner", 900, [owner_id, bob_id, carol_id])
++    )
++    pay = {"from_user": carol_id, "to_user": owner_id, "amount_cents": 200}
++    responses = await asyncio.gather(
++        *[
++            client.post(f"/api/v1/groups/{gid}/settlements", json=pay, headers=carol_h)
++            for _ in range(3)
++        ]
++    )
++    assert sorted(r.status_code for r in responses) == [201, 409, 409]
++    balances = (
++        await client.get(f"/api/v1/groups/{gid}/balances", headers=owner_h)
++    ).json()["balances"]
++    assert {b["user_id"]: b["balance_cents"] for b in balances}[carol_id] == -100
+diff --git a/tests/groups/test_expenses.py b/tests/groups/test_expenses.py
+new file mode 100644
+index 0000000..6764e40
+--- /dev/null
++++ b/tests/groups/test_expenses.py
+@@ -0,0 +1,557 @@
++from httpx import AsyncClient
++
++from tests.helpers_groups import (
++    add_member,
++    equal_expense,
++    new_group,
++    new_user,
++    post_expense,
++)
++
++
++async def setup_trio(
++    client: AsyncClient, currency: str = "EUR"
++) -> tuple[str, dict[str, str], dict[str, dict[str, str]]]:
++    """Owner plus two members in a fresh group. Returns (group_id, ids, headers)."""
++    owner_id, _, owner_headers = await new_user(client, "owner")
++    bob_id, bob_email, bob_headers = await new_user(client, "bob")
++    carol_id, carol_email, carol_headers = await new_user(client, "carol")
++    group = await new_group(client, owner_headers, currency)
++    await add_member(client, owner_headers, group["id"], bob_email)
++    await add_member(client, owner_headers, group["id"], carol_email)
++    ids = {"owner": owner_id, "bob": bob_id, "carol": carol_id}
++    headers = {"owner": owner_headers, "bob": bob_headers, "carol": carol_headers}
++    return group["id"], ids, headers
++
++
++class TestCreate:
++    async def test_equal_split_defaults_to_caller_paying_everything(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        body = await post_expense(
++            client,
++            h["owner"],
++            gid,
++            equal_expense(
++                "Dinner",
++                100,
++                [ids["owner"], ids["bob"], ids["carol"]],
++                spent_on="2026-01-05",
++            ),
++        )
++        assert body["version"] == 1
++        assert body["rate"] == "1.000000"
++        assert body["group_amount_cents"] == 100
++        assert body["spent_on"] == "2026-01-05"
++        assert body["created_by"] == ids["owner"]
++        assert body["paid_by"] == [{"user_id": ids["owner"], "amount_cents": 100}]
++        # 100 / 3: the leftover cent goes to the first person in the list.
++        assert [s["amount_cents"] for s in body["shares"]] == [34, 33, 33]
++
++    async def test_defaults_spent_on_to_today_utc(self, client: AsyncClient) -> None:
++        gid, ids, h = await setup_trio(client)
++        body = await post_expense(
++            client, h["owner"], gid, equal_expense("Tea", 50, [ids["owner"]])
++        )
++        assert len(body["spent_on"]) == 10 and body["spent_on"][4] == "-"
++
++    async def test_foreign_currency_converts_with_half_up_rounding(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        body = await post_expense(
++            client,
++            h["owner"],
++            gid,
++            equal_expense(
++                "Taxi", 5, [ids["owner"], ids["bob"]], currency="USD", rate="0.500000"
++            ),
++        )
++        assert body["currency"] == "USD"
++        assert body["rate"] == "0.500000"
++        assert body["group_amount_cents"] == 3  # 2.5 rounds up
++        assert sum(s["amount_cents"] for s in body["shares"]) == 3
++        assert sum(p["amount_cents"] for p in body["paid_by"]) == 3
++
++    async def test_rate_rules(self, client: AsyncClient) -> None:
++        gid, ids, h = await setup_trio(client)
++        bad = [
++            equal_expense(
++                "A", 100, [ids["owner"]], rate="1.000000"
++            ),  # own currency with rate
++            equal_expense(
++                "B", 100, [ids["owner"]], currency="USD"
++            ),  # foreign without rate
++            equal_expense("C", 100, [ids["owner"]], currency="USD", rate="0"),
++            equal_expense("D", 100, [ids["owner"]], currency="USD", rate="0.0000001"),
++            equal_expense(
++                "E", 1, [ids["owner"]], currency="USD", rate="0.100000"
++            ),  # converts to 0
++        ]
++        for body in bad:
++            response = await client.post(
++                f"/api/v1/groups/{gid}/expenses", json=body, headers=h["owner"]
++            )
++            assert response.status_code == 422, body
++
++    async def test_paid_by_must_add_up_and_not_repeat(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        split = {
++            "method": "equal",
++            "entries": [{"user_id": ids["owner"]}, {"user_id": ids["bob"]}],
++        }
++        bodies = [
++            {
++                "description": "X",
++                "amount_cents": 100,
++                "split": split,
++                "paid_by": [{"user_id": ids["owner"], "amount_cents": 60}],
++            },
++            {
++                "description": "X",
++                "amount_cents": 100,
++                "split": split,
++                "paid_by": [
++                    {"user_id": ids["owner"], "amount_cents": 50},
++                    {"user_id": ids["owner"], "amount_cents": 50},
++                ],
++            },
++            {"description": "X", "amount_cents": 100, "split": split, "paid_by": []},
++        ]
++        for body in bodies:
++            response = await client.post(
++                f"/api/v1/groups/{gid}/expenses", json=body, headers=h["owner"]
++            )
++            assert response.status_code == 422, body
++
++    async def test_paid_by_is_converted_with_rounding_by_largest_remainder(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        body = await post_expense(
++            client,
++            h["owner"],
++            gid,
++            {
++                "description": "Split payers",
++                "amount_cents": 100,
++                "paid_by": [
++                    {"user_id": ids["owner"], "amount_cents": 50},
++                    {"user_id": ids["bob"], "amount_cents": 50},
++                ],
++                "split": {"method": "equal", "entries": [{"user_id": ids["carol"]}]},
++            },
++        )
++        assert body["paid_by"] == [
++            {"user_id": ids["owner"], "amount_cents": 50},
++            {"user_id": ids["bob"], "amount_cents": 50},
++        ]
++
++    async def test_split_validation(self, client: AsyncClient) -> None:
++        gid, ids, h = await setup_trio(client)
++        owner, bob, carol = ids["owner"], ids["bob"], ids["carol"]
++        outsider = "00000000-0000-4000-8000-000000000001"
++        cases = [
++            {"method": "equal", "entries": []},
++            {"method": "equal", "entries": [{"user_id": owner}, {"user_id": owner}]},
++            {"method": "equal", "entries": [{"user_id": outsider}]},
++            {"method": "shares", "entries": [{"user_id": owner, "value": 0}]},
++            {
++                "method": "percent",
++                "entries": [
++                    {"user_id": owner, "value": 60},
++                    {"user_id": bob, "value": 30},
++                ],
++            },
++            {
++                "method": "percent",
++                "entries": [
++                    {"user_id": owner, "value": 33.333},
++                    {"user_id": bob, "value": 66.667},
++                ],
++            },
++            {
++                "method": "exact",
++                "entries": [
++                    {"user_id": owner, "value": 40},
++                    {"user_id": bob, "value": 40},
++                ],
++            },
++            {"method": "items", "items": []},
++            {
++                "method": "items",
++                "items": [{"name": "  ", "amount_cents": 100, "user_ids": [owner]}],
++            },
++            {
++                "method": "items",
++                "items": [{"name": "A", "amount_cents": 100, "user_ids": []}],
++            },
++            {
++                "method": "items",
++                "items": [{"name": "A", "amount_cents": 100, "user_ids": [bob, bob]}],
++            },
++            {
++                "method": "items",
++                "items": [{"name": "A", "amount_cents": 100, "user_ids": [carol]}],
++                "extra_cents": 5,
++            },
++        ]
++        for split in cases:
++            body = {"description": "V", "amount_cents": 100, "split": split}
++            response = await client.post(
++                f"/api/v1/groups/{gid}/expenses", json=body, headers=h["owner"]
++            )
++            assert response.status_code == 422, split
++
++    async def test_shares_weights_use_largest_remainder(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        body = await post_expense(
++            client,
++            h["owner"],
++            gid,
++            {
++                "description": "Weighted",
++                "amount_cents": 100,
++                "split": {
++                    "method": "shares",
++                    "entries": [
++                        {"user_id": ids["owner"], "value": 1},
++                        {"user_id": ids["bob"], "value": 2},
++                    ],
++                },
++            },
++        )
++        assert [s["amount_cents"] for s in body["shares"]] == [33, 67]
++
++    async def test_percent_and_exact_splits(self, client: AsyncClient) -> None:
++        gid, ids, h = await setup_trio(client)
++        percent = await post_expense(
++            client,
++            h["owner"],
++            gid,
++            {
++                "description": "P",
++                "amount_cents": 1000,
++                "split": {
++                    "method": "percent",
++                    "entries": [
++                        {"user_id": ids["owner"], "value": 33.33},
++                        {"user_id": ids["bob"], "value": 33.33},
++                        {"user_id": ids["carol"], "value": 33.34},
++                    ],
++                },
++            },
++        )
++        assert [s["amount_cents"] for s in percent["shares"]] == [333, 333, 334]
++        exact = await post_expense(
++            client,
++            h["owner"],
++            gid,
++            {
++                "description": "E",
++                "amount_cents": 100,
++                "split": {
++                    "method": "exact",
++                    "entries": [
++                        {"user_id": ids["owner"], "value": 0},
++                        {"user_id": ids["bob"], "value": 100},
++                    ],
++                },
++            },
++        )
++        assert exact["shares"] == [
++            {"user_id": ids["owner"], "amount_cents": 0},
++            {"user_id": ids["bob"], "amount_cents": 100},
++        ]
++
++    async def test_bill_items_with_extra_shared_by_item_totals(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        owner, bob, carol = ids["owner"], ids["bob"], ids["carol"]
++        body = await post_expense(
++            client,
++            h["owner"],
++            gid,
++            {
++                "description": "Dinner bill",
++                "amount_cents": 1000,
++                "split": {
++                    "method": "items",
++                    "extra_cents": 100,
++                    "items": [
++                        {
++                            "name": "Pizza",
++                            "amount_cents": 300,
++                            "user_ids": [owner, bob],
++                        },
++                        {"name": "Wine", "amount_cents": 600, "user_ids": [bob]},
++                    ],
++                },
++            },
++        )
++        # owner: 150 + 100*150/900 = 166.67; bob: 750 + 100*750/900 = 833.33
++        assert body["shares"] == [
++            {"user_id": owner, "amount_cents": 167},
++            {"user_id": bob, "amount_cents": 833},
++        ]
++        assert carol not in [s["user_id"] for s in body["shares"]]
++
++    async def test_bill_amounts_must_add_up(self, client: AsyncClient) -> None:
++        gid, ids, h = await setup_trio(client)
++        body = {
++            "description": "Bill",
++            "amount_cents": 1000,
++            "split": {
++                "method": "items",
++                "extra_cents": 50,
++                "items": [
++                    {"name": "Pizza", "amount_cents": 900, "user_ids": [ids["owner"]]}
++                ],
++            },
++        }
++        response = await client.post(
++            f"/api/v1/groups/{gid}/expenses", json=body, headers=h["owner"]
++        )
++        assert response.status_code == 422
++
++    async def test_non_member_cannot_create(self, client: AsyncClient) -> None:
++        gid, ids, _ = await setup_trio(client)
++        _, _, outsider = await new_user(client, "out")
++        response = await client.post(
++            f"/api/v1/groups/{gid}/expenses",
++            json=equal_expense("X", 10, [ids["owner"]]),
++            headers=outsider,
++        )
++        assert response.status_code == 404
++
++
++class TestListAndGet:
++    async def test_list_is_latest_spent_on_first_then_most_recent(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        made = []
++        for name, day in [
++            ("old", "2026-01-01"),
++            ("new-a", "2026-02-01"),
++            ("new-b", "2026-02-01"),
++        ]:
++            made.append(
++                await post_expense(
++                    client,
++                    h["owner"],
++                    gid,
++                    equal_expense(name, 10, [ids["owner"]], spent_on=day),
++                )
++            )
++        page = (
++            await client.get(f"/api/v1/groups/{gid}/expenses", headers=h["owner"])
++        ).json()
++        assert [e["description"] for e in page["items"]] == ["new-b", "new-a", "old"]
++        assert page["total"] == 3 and page["skip"] == 0 and page["limit"] == 20
++        page = (
++            await client.get(
++                f"/api/v1/groups/{gid}/expenses?skip=1&limit=1", headers=h["owner"]
++            )
++        ).json()
++        assert [e["description"] for e in page["items"]] == ["new-a"]
++        assert page["total"] == 3
++        bad = await client.get(
++            f"/api/v1/groups/{gid}/expenses?limit=101", headers=h["owner"]
++        )
++        assert bad.status_code == 422
++
++    async def test_get_one_and_wrong_group(self, client: AsyncClient) -> None:
++        gid, ids, h = await setup_trio(client)
++        other = await new_group(client, h["owner"])
++        made = await post_expense(
++            client, h["owner"], gid, equal_expense("One", 10, [ids["owner"]])
++        )
++        assert (
++            await client.get(
++                f"/api/v1/groups/{gid}/expenses/{made['id']}", headers=h["bob"]
++            )
++        ).json()["id"] == made["id"]
++        wrong = await client.get(
++            f"/api/v1/groups/{other['id']}/expenses/{made['id']}", headers=h["owner"]
++        )
++        assert wrong.status_code == 404
++
++
++class TestReplaceAndDelete:
++    async def test_replace_checks_version_and_author(self, client: AsyncClient) -> None:
++        gid, ids, h = await setup_trio(client)
++        made = await post_expense(
++            client,
++            h["bob"],
++            gid,
++            equal_expense("Bob's", 100, [ids["bob"], ids["carol"]]),
++        )
++        url = f"/api/v1/groups/{gid}/expenses/{made['id']}"
++        body = equal_expense("Edited", 200, [ids["bob"]], version=1)
++        assert (await client.put(url, json=body, headers=h["carol"])).status_code == 403
++        stale = {**body, "version": 7}
++        assert (await client.put(url, json=stale, headers=h["bob"])).status_code == 409
++        response = await client.put(
++            url, json=body, headers=h["owner"]
++        )  # owner may edit
++        assert response.status_code == 200
++        assert response.json()["version"] == 2
++        assert response.json()["description"] == "Edited"
++        assert response.json()["created_by"] == ids["bob"]
++
++    async def test_replace_and_delete_blocked_when_a_sharer_has_left(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        # Carol pays for her own share, so her balance is zero and she can leave.
++        made = await post_expense(
++            client,
++            h["owner"],
++            gid,
++            {
++                "description": "Carol's",
++                "amount_cents": 100,
++                "paid_by": [{"user_id": ids["carol"], "amount_cents": 100}],
++                "split": {"method": "equal", "entries": [{"user_id": ids["carol"]}]},
++            },
++        )
++        removed = await client.delete(
++            f"/api/v1/groups/{gid}/members/{ids['carol']}", headers=h["owner"]
++        )
++        assert removed.status_code == 204
++        url = f"/api/v1/groups/{gid}/expenses/{made['id']}"
++        body = equal_expense("Edited", 100, [ids["owner"]], version=1)
++        assert (await client.put(url, json=body, headers=h["owner"])).status_code == 409
++        assert (await client.delete(url, headers=h["owner"])).status_code == 409
++
++    async def test_delete_hides_expense_and_keeps_history(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        made = await post_expense(
++            client, h["owner"], gid, equal_expense("Gone", 100, [ids["owner"]])
++        )
++        url = f"/api/v1/groups/{gid}/expenses/{made['id']}"
++        assert (await client.delete(url, headers=h["carol"])).status_code == 403
++        assert (await client.delete(url, headers=h["owner"])).status_code == 204
++        assert (await client.get(url, headers=h["owner"])).status_code == 404
++        assert (await client.delete(url, headers=h["owner"])).status_code == 404
++        listing = (
++            await client.get(f"/api/v1/groups/{gid}/expenses", headers=h["owner"])
++        ).json()
++        assert listing["total"] == 0
++        history = (await client.get(f"{url}/history", headers=h["bob"])).json()
++        assert [(e["version"], e["action"], e["expense"] is None) for e in history] == [
++            (1, "created", False),
++            (2, "deleted", True),
++        ]
++        balances = (
++            await client.get(f"/api/v1/groups/{gid}/balances", headers=h["owner"])
++        ).json()
++        assert all(b["balance_cents"] == 0 for b in balances["balances"])
++
++
++class TestHistoryAndRevert:
++    async def test_history_then_revert_to_earlier_version(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        made = await post_expense(
++            client, h["owner"], gid, equal_expense("v1", 100, [ids["owner"]])
++        )
++        url = f"/api/v1/groups/{gid}/expenses/{made['id']}"
++        await client.put(
++            url,
++            json=equal_expense("v2", 300, [ids["owner"]], version=1),
++            headers=h["owner"],
++        )
++        await client.delete(url, headers=h["owner"])  # version 3 is a deletion
++        # Bring the deleted expense back to what it was at version 1.
++        response = await client.post(
++            f"{url}/revert", json={"to_version": 1, "version": 3}, headers=h["owner"]
++        )
++        assert response.status_code == 200
++        body = response.json()
++        assert body["version"] == 4
++        assert body["description"] == "v1" and body["amount_cents"] == 100
++        history = (await client.get(f"{url}/history", headers=h["owner"])).json()
++        assert [e["action"] for e in history] == [
++            "created",
++            "replaced",
++            "deleted",
++            "reverted",
++        ]
++        assert history[3]["changed_by"] == ids["owner"]
++
++    async def test_revert_rejections(self, client: AsyncClient) -> None:
++        gid, ids, h = await setup_trio(client)
++        made = await post_expense(
++            client, h["owner"], gid, equal_expense("v1", 100, [ids["owner"]])
++        )
++        url = f"/api/v1/groups/{gid}/expenses/{made['id']}"
++        await client.put(
++            url,
++            json=equal_expense("v2", 300, [ids["owner"]], version=1),
++            headers=h["owner"],
++        )
++        await client.delete(url, headers=h["owner"])
++        cases = [
++            ({"to_version": 9, "version": 3}, 422),  # does not exist
++            ({"to_version": 3, "version": 3}, 422),  # the deletion
++            ({"to_version": 1, "version": 2}, 409),  # stale version
++        ]
++        for body, expected in cases:
++            response = await client.post(f"{url}/revert", json=body, headers=h["owner"])
++            assert response.status_code == expected, body
++        current = await client.post(
++            f"{url}/revert", json={"to_version": 2, "version": 3}, headers=h["owner"]
++        )
++        assert current.status_code == 200 and current.json()["description"] == "v2"
++        same = await client.post(
++            f"{url}/revert", json={"to_version": 4, "version": 4}, headers=h["owner"]
++        )
++        assert same.status_code == 422
++        assert (
++            await client.post(
++                f"{url}/revert", json={"to_version": 1, "version": 4}, headers=h["bob"]
++            )
++        ).status_code == 403
++
++    async def test_revert_blocked_when_someone_on_it_has_left(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        made = await post_expense(
++            client, h["owner"], gid, equal_expense("v1", 100, [ids["owner"]])
++        )
++        url = f"/api/v1/groups/{gid}/expenses/{made['id']}"
++        # Version 2 has Carol paying and sharing, so her balance nets to zero.
++        await client.put(
++            url,
++            json={
++                "description": "v2",
++                "amount_cents": 100,
++                "version": 1,
++                "paid_by": [{"user_id": ids["carol"], "amount_cents": 100}],
++                "split": {"method": "equal", "entries": [{"user_id": ids["carol"]}]},
++            },
++            headers=h["owner"],
++        )
++        await client.post(
++            f"{url}/revert", json={"to_version": 1, "version": 2}, headers=h["owner"]
++        )
++        removed = await client.delete(
++            f"/api/v1/groups/{gid}/members/{ids['carol']}", headers=h["owner"]
++        )
++        assert removed.status_code == 204
++        response = await client.post(
++            f"{url}/revert", json={"to_version": 2, "version": 3}, headers=h["owner"]
++        )
++        assert response.status_code == 409
+diff --git a/tests/groups/test_ledger_api.py b/tests/groups/test_ledger_api.py
+new file mode 100644
+index 0000000..a235079
+--- /dev/null
++++ b/tests/groups/test_ledger_api.py
+@@ -0,0 +1,386 @@
++from datetime import datetime, timedelta, timezone
++from typing import Any
++
++from httpx import AsyncClient
++
++from tests.helpers_groups import (
++    add_member,
++    equal_expense,
++    new_group,
++    new_user,
++    post_expense,
++)
++
++
++async def setup_trio(
++    client: AsyncClient,
++) -> tuple[str, dict[str, str], dict[str, dict[str, str]]]:
++    owner_id, _, owner_h = await new_user(client, "owner")
++    bob_id, bob_email, bob_h = await new_user(client, "bob")
++    carol_id, carol_email, carol_h = await new_user(client, "carol")
++    group = await new_group(client, owner_h)
++    await add_member(client, owner_h, group["id"], bob_email)
++    await add_member(client, owner_h, group["id"], carol_email)
++    ids = {"owner": owner_id, "bob": bob_id, "carol": carol_id}
++    headers = {"owner": owner_h, "bob": bob_h, "carol": carol_h}
++    return group["id"], ids, headers
++
++
++async def seed(
++    client: AsyncClient, gid: str, ids: dict[str, str], h: dict[str, dict[str, str]]
++) -> None:
++    """Owner pays 900 for all three; Bob pays 300 for Owner alone on another day."""
++    everyone = [ids["owner"], ids["bob"], ids["carol"]]
++    await post_expense(
++        client,
++        h["owner"],
++        gid,
++        equal_expense("Dinner", 900, everyone, spent_on="2026-01-01"),
++    )
++    await post_expense(
++        client,
++        h["bob"],
++        gid,
++        equal_expense(
++            "Taxi",
++            300,
++            [ids["owner"]],
++            spent_on="2026-01-02",
++            paid_by=[{"user_id": ids["bob"], "amount_cents": 300}],
++        ),
++    )
++
++
++async def balances(
++    client: AsyncClient, gid: str, h: dict[str, str], query: str = ""
++) -> Any:
++    response = await client.get(f"/api/v1/groups/{gid}/balances{query}", headers=h)
++    assert response.status_code == 200, response.text
++    return {
++        b["user_id"]: b["balance_cents"] for b in response.json()["balances"]
++    }, response.json()
++
++
++class TestBalances:
++    async def test_balances_and_transfers(self, client: AsyncClient) -> None:
++        gid, ids, h = await setup_trio(client)
++        await seed(client, gid, ids, h)
++        by_user, body = await balances(client, gid, h["owner"])
++        assert by_user == {ids["owner"]: 300, ids["bob"]: 0, ids["carol"]: -300}
++        assert body["transfers"] == [
++            {"from_user": ids["carol"], "to_user": ids["owner"], "amount_cents": 300}
++        ]
++
++    async def test_settlement_clears_balance_and_as_of_filters(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        await seed(client, gid, ids, h)
++        settle = await client.post(
++            f"/api/v1/groups/{gid}/settlements",
++            headers=h["carol"],
++            json={
++                "from_user": ids["carol"],
++                "to_user": ids["owner"],
++                "amount_cents": 300,
++                "settled_on": "2026-02-01",
++            },
++        )
++        assert settle.status_code == 201
++        by_user, body = await balances(client, gid, h["owner"])
++        assert all(v == 0 for v in by_user.values()) and body["transfers"] == []
++        before, _ = await balances(client, gid, h["owner"], "?as_of=2026-01-31")
++        assert before[ids["carol"]] == -300
++        after, _ = await balances(client, gid, h["owner"], "?as_of=2026-02-01")
++        assert after[ids["carol"]] == 0
++
++
++class TestStatement:
++    async def test_statement_opening_lines_and_closing(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        await seed(client, gid, ids, h)
++        await client.post(
++            f"/api/v1/groups/{gid}/settlements",
++            headers=h["carol"],
++            json={
++                "from_user": ids["carol"],
++                "to_user": ids["owner"],
++                "amount_cents": 100,
++                "settled_on": "2026-01-05",
++            },
++        )
++        url = f"/api/v1/groups/{gid}/statement"
++        full = (
++            await client.get(
++                url,
++                headers=h["owner"],
++                params={
++                    "user_id": ids["carol"],
++                    "from": "2026-01-01",
++                    "to": "2026-01-31",
++                },
++            )
++        ).json()
++        assert full["opening_cents"] == 0
++        assert [
++            (line["kind"], line["change_cents"], line["balance_cents"])
++            for line in full["lines"]
++        ] == [("expense", -300, -300), ("settlement", 100, -200)]
++        assert full["closing_cents"] == -200
++        later = (
++            await client.get(
++                url,
++                headers=h["owner"],
++                params={
++                    "user_id": ids["carol"],
++                    "from": "2026-01-02",
++                    "to": "2026-01-31",
++                },
++            )
++        ).json()
++        assert later["opening_cents"] == -300
++        assert [line["kind"] for line in later["lines"]] == ["settlement"]
++        assert later["closing_cents"] == -200
++
++    async def test_statement_lines_include_zero_change_and_validate_range(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        await seed(client, gid, ids, h)
++        url = f"/api/v1/groups/{gid}/statement"
++        bob = (
++            await client.get(
++                url,
++                headers=h["owner"],
++                params={
++                    "user_id": ids["bob"],
++                    "from": "2026-01-01",
++                    "to": "2026-01-31",
++                },
++            )
++        ).json()
++        # Bob takes part in both expenses; the Taxi changes his balance by 0 net.
++        assert [
++            (line["change_cents"], line["balance_cents"]) for line in bob["lines"]
++        ] == [(-300, -300), (300, 0)]
++        bad = await client.get(
++            url,
++            headers=h["owner"],
++            params={"user_id": ids["bob"], "from": "2026-02-01", "to": "2026-01-01"},
++        )
++        assert bad.status_code == 422
++        outsider = await client.get(
++            url,
++            headers=h["owner"],
++            params={
++                "user_id": "00000000-0000-4000-8000-000000000009",
++                "from": "2026-01-01",
++                "to": "2026-01-31",
++            },
++        )
++        assert outsider.status_code == 404
++
++
++class TestSettlements:
++    async def test_settlement_rules(self, client: AsyncClient) -> None:
++        gid, ids, h = await setup_trio(client)
++        await seed(client, gid, ids, h)
++        url = f"/api/v1/groups/{gid}/settlements"
++
++        def body(**overrides: Any) -> dict[str, Any]:
++            return {
++                "from_user": ids["carol"],
++                "to_user": ids["owner"],
++                "amount_cents": 100,
++                **overrides,
++            }
++
++        assert (
++            await client.post(url, json=body(), headers=h["bob"])
++        ).status_code == 403
++        assert (
++            await client.post(url, json=body(to_user=ids["carol"]), headers=h["carol"])
++        ).status_code == 422
++        assert (
++            await client.post(
++                url,
++                json=body(to_user="00000000-0000-4000-8000-000000000009"),
++                headers=h["carol"],
++            )
++        ).status_code == 422
++        assert (
++            await client.post(url, json=body(amount_cents=301), headers=h["carol"])
++        ).status_code == 409
++        assert (
++            await client.post(url, json=body(amount_cents=0), headers=h["carol"])
++        ).status_code == 422
++        # Owner is owed 300, so Bob (who is owed nothing) cannot receive money.
++        assert (
++            await client.post(
++                url,
++                json={
++                    "from_user": ids["owner"],
++                    "to_user": ids["bob"],
++                    "amount_cents": 1,
++                },
++                headers=h["owner"],
++            )
++        ).status_code == 409
++        ok = await client.post(url, json=body(), headers=h["carol"])
++        assert ok.status_code == 201
++        created = ok.json()
++        assert set(created) == {
++            "id",
++            "from_user",
++            "to_user",
++            "amount_cents",
++            "settled_on",
++        }
++        assert created["settled_on"] == datetime.now(timezone.utc).date().isoformat()
++
++    async def test_settlement_idempotency(self, client: AsyncClient) -> None:
++        gid, ids, h = await setup_trio(client)
++        await seed(client, gid, ids, h)
++        url = f"/api/v1/groups/{gid}/settlements"
++
++        def body(amount: int) -> dict[str, Any]:
++            return {
++                "from_user": ids["carol"],
++                "to_user": ids["owner"],
++                "amount_cents": amount,
++            }
++
++        first = await client.post(
++            url, json=body(100), headers={**h["carol"], "Idempotency-Key": "pay-1"}
++        )
++        assert first.status_code == 201
++        replay = await client.post(
++            url, json=body(100), headers={**h["carol"], "Idempotency-Key": "pay-1"}
++        )
++        assert replay.status_code == 200 and replay.json() == first.json()
++        clash = await client.post(
++            url, json=body(50), headers={**h["carol"], "Idempotency-Key": "pay-1"}
++        )
++        assert clash.status_code == 409
++        # A failed request does not use up its key.
++        failed = await client.post(
++            url, json=body(999), headers={**h["carol"], "Idempotency-Key": "pay-2"}
++        )
++        assert failed.status_code == 409
++        retry = await client.post(
++            url, json=body(999), headers={**h["carol"], "Idempotency-Key": "pay-2"}
++        )
++        assert retry.status_code == 409
++        ok = await client.post(
++            url, json=body(200), headers={**h["carol"], "Idempotency-Key": "pay-2"}
++        )
++        assert ok.status_code == 201
++        too_long = await client.post(
++            url, json=body(10), headers={**h["carol"], "Idempotency-Key": "x" * 101}
++        )
++        assert too_long.status_code == 422
++
++
++class TestExpenseIdempotency:
++    async def test_replay_returns_first_response_even_after_delete(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        body = equal_expense("Once", 100, [ids["owner"], ids["bob"]])
++        url = f"/api/v1/groups/{gid}/expenses"
++        first = await client.post(
++            url, json=body, headers={**h["owner"], "Idempotency-Key": "k1"}
++        )
++        assert first.status_code == 201
++        await client.delete(f"{url}/{first.json()['id']}", headers=h["owner"])
++        replay = await client.post(
++            url, json=body, headers={**h["owner"], "Idempotency-Key": "k1"}
++        )
++        assert replay.status_code == 200 and replay.json() == first.json()
++        listing = (await client.get(url, headers=h["owner"])).json()
++        assert listing["total"] == 0
++        other_user = await client.post(
++            url, json=body, headers={**h["bob"], "Idempotency-Key": "k1"}
++        )
++        assert other_user.status_code == 201
++
++
++class TestClosingBooks:
++    async def test_close_then_nothing_in_the_period_changes(
++        self, client: AsyncClient
++    ) -> None:
++        gid, ids, h = await setup_trio(client)
++        await seed(client, gid, ids, h)
++        url = f"/api/v1/groups/{gid}"
++        today = datetime.now(timezone.utc).date()
++        yesterday = today - timedelta(days=1)
++        assert (
++            await client.post(
++                f"{url}/close",
++                json={"through": yesterday.isoformat()},
++                headers=h["bob"],
++            )
++        ).status_code == 403
++        assert (
++            await client.post(
++                f"{url}/close", json={"through": today.isoformat()}, headers=h["owner"]
++            )
++        ).status_code == 422
++        closed = await client.post(
++            f"{url}/close", json={"through": "2026-01-31"}, headers=h["owner"]
++        )
++        assert (
++            closed.status_code == 200
++            and closed.json()["closed_through"] == "2026-01-31"
++        )
++        assert (
++            await client.post(
++                f"{url}/close", json={"through": "2026-01-31"}, headers=h["owner"]
++            )
++        ).status_code == 409
++        assert (
++            await client.post(
++                f"{url}/close", json={"through": "2026-01-01"}, headers=h["owner"]
++            )
++        ).status_code == 409
++
++        expenses = f"{url}/expenses"
++        assert (
++            await client.post(
++                expenses,
++                json=equal_expense("Late", 10, [ids["owner"]], spent_on="2026-01-31"),
++                headers=h["owner"],
++            )
++        ).status_code == 409
++        assert (
++            await client.post(
++                expenses,
++                json=equal_expense("Ok", 10, [ids["owner"]], spent_on="2026-02-01"),
++                headers=h["owner"],
++            )
++        ).status_code == 201
++        listing = (await client.get(expenses, headers=h["owner"])).json()
++        dinner = [e for e in listing["items"] if e["description"] == "Dinner"][0]
++        assert (
++            await client.delete(f"{expenses}/{dinner['id']}", headers=h["owner"])
++        ).status_code == 409
++        assert (
++            await client.put(
++                f"{expenses}/{dinner['id']}",
++                json=equal_expense(
++                    "Dinner", 900, [ids["owner"]], version=1, spent_on="2026-01-01"
++                ),
++                headers=h["owner"],
++            )
++        ).status_code == 409
++        pay = {
++            "from_user": ids["carol"],
++            "to_user": ids["owner"],
++            "amount_cents": 10,
++            "settled_on": "2026-01-15",
++        }
++        assert (
++            await client.post(f"{url}/settlements", json=pay, headers=h["carol"])
++        ).status_code == 409
+diff --git a/tests/groups/test_membership.py b/tests/groups/test_membership.py
+new file mode 100644
+index 0000000..bead72d
+--- /dev/null
++++ b/tests/groups/test_membership.py
+@@ -0,0 +1,173 @@
++import uuid
++
++from httpx import AsyncClient
++
++from tests.helpers_groups import (
++    add_member,
++    equal_expense,
++    new_group,
++    new_user,
++    post_expense,
++)
++
++
++class TestCreateAndGet:
++    async def test_create_group_makes_caller_owner_and_first_member(
++        self, client: AsyncClient
++    ) -> None:
++        owner_id, email, headers = await new_user(client)
++        response = await client.post(
++            "/api/v1/groups",
++            json={"name": "  Flat  ", "currency": "GBP"},
++            headers=headers,
++        )
++        assert response.status_code == 201
++        body = response.json()
++        assert body["name"] == "Flat"
++        assert body["currency"] == "GBP"
++        assert body["owner_id"] == owner_id
++        assert body["closed_through"] is None
++        assert body["members"] == [{"user_id": owner_id, "email": email}]
++
++    async def test_create_validates_name_and_currency(
++        self, client: AsyncClient
++    ) -> None:
++        _, _, headers = await new_user(client)
++        for payload in (
++            {"name": "   ", "currency": "EUR"},
++            {"name": "x" * 101, "currency": "EUR"},
++            {"name": "Ok", "currency": "eur"},
++            {"name": "Ok", "currency": "EURO"},
++        ):
++            response = await client.post(
++                "/api/v1/groups", json=payload, headers=headers
++            )
++            assert response.status_code == 422, payload
++
++    async def test_requires_a_bearer_token(self, client: AsyncClient) -> None:
++        response = await client.post(
++            "/api/v1/groups", json={"name": "A", "currency": "EUR"}
++        )
++        assert response.status_code == 401
++
++    async def test_non_member_sees_404(self, client: AsyncClient) -> None:
++        _, _, owner_headers = await new_user(client)
++        _, _, outsider_headers = await new_user(client)
++        group = await new_group(client, owner_headers)
++        assert (
++            await client.get(f"/api/v1/groups/{group['id']}", headers=outsider_headers)
++        ).status_code == 404
++        assert (
++            await client.get(f"/api/v1/groups/{uuid.uuid4()}", headers=outsider_headers)
++        ).status_code == 404
++        assert (
++            await client.get(f"/api/v1/groups/{group['id']}", headers=owner_headers)
++        ).status_code == 200
++
++
++class TestMembers:
++    async def test_owner_adds_registered_user_in_any_case(
++        self, client: AsyncClient
++    ) -> None:
++        _, _, owner_headers = await new_user(client)
++        bob_id, bob_email, _ = await new_user(client, "bob")
++        group = await new_group(client, owner_headers)
++        body = await add_member(client, owner_headers, group["id"], bob_email.upper())
++        assert [m["user_id"] for m in body["members"]] == [group["owner_id"], bob_id]
++
++    async def test_only_owner_can_add(self, client: AsyncClient) -> None:
++        _, _, owner_headers = await new_user(client)
++        _, bob_email, bob_headers = await new_user(client, "bob")
++        _, carol_email, _ = await new_user(client, "carol")
++        group = await new_group(client, owner_headers)
++        await add_member(client, owner_headers, group["id"], bob_email)
++        response = await client.post(
++            f"/api/v1/groups/{group['id']}/members",
++            json={"email": carol_email},
++            headers=bob_headers,
++        )
++        assert response.status_code == 403
++
++    async def test_unknown_email_is_404_and_duplicate_is_409(
++        self, client: AsyncClient
++    ) -> None:
++        _, _, owner_headers = await new_user(client)
++        bob_id, bob_email, _ = await new_user(client, "bob")
++        group = await new_group(client, owner_headers)
++        missing = await client.post(
++            f"/api/v1/groups/{group['id']}/members",
++            json={"email": "nobody@example.com"},
++            headers=owner_headers,
++        )
++        assert missing.status_code == 404
++        await add_member(client, owner_headers, group["id"], bob_email)
++        again = await client.post(
++            f"/api/v1/groups/{group['id']}/members",
++            json={"email": bob_email},
++            headers=owner_headers,
++        )
++        assert again.status_code == 409
++
++    async def test_member_can_remove_self_but_not_others(
++        self, client: AsyncClient
++    ) -> None:
++        owner_id, _, owner_headers = await new_user(client)
++        bob_id, bob_email, bob_headers = await new_user(client, "bob")
++        carol_id, carol_email, _ = await new_user(client, "carol")
++        group = await new_group(client, owner_headers)
++        gid = group["id"]
++        await add_member(client, owner_headers, gid, bob_email)
++        await add_member(client, owner_headers, gid, carol_email)
++        forbidden = await client.delete(
++            f"/api/v1/groups/{gid}/members/{carol_id}", headers=bob_headers
++        )
++        assert forbidden.status_code == 403
++        removed = await client.delete(
++            f"/api/v1/groups/{gid}/members/{bob_id}", headers=bob_headers
++        )
++        assert removed.status_code == 204
++        assert (
++            await client.delete(
++                f"/api/v1/groups/{gid}/members/{bob_id}", headers=owner_headers
++            )
++        ).status_code == 404
++
++    async def test_owner_cannot_be_removed(self, client: AsyncClient) -> None:
++        owner_id, _, owner_headers = await new_user(client)
++        group = await new_group(client, owner_headers)
++        response = await client.delete(
++            f"/api/v1/groups/{group['id']}/members/{owner_id}", headers=owner_headers
++        )
++        assert response.status_code == 409
++
++    async def test_member_with_balance_cannot_be_removed(
++        self, client: AsyncClient
++    ) -> None:
++        owner_id, _, owner_headers = await new_user(client)
++        bob_id, bob_email, bob_headers = await new_user(client, "bob")
++        group = await new_group(client, owner_headers)
++        gid = group["id"]
++        await add_member(client, owner_headers, gid, bob_email)
++        await post_expense(
++            client, owner_headers, gid, equal_expense("Lunch", 1000, [owner_id, bob_id])
++        )
++        response = await client.delete(
++            f"/api/v1/groups/{gid}/members/{bob_id}", headers=owner_headers
++        )
++        assert response.status_code == 409
++
++    async def test_rejoining_member_counts_as_last_to_join(
++        self, client: AsyncClient
++    ) -> None:
++        owner_id, _, owner_headers = await new_user(client)
++        bob_id, bob_email, _ = await new_user(client, "bob")
++        carol_id, carol_email, _ = await new_user(client, "carol")
++        group = await new_group(client, owner_headers)
++        gid = group["id"]
++        await add_member(client, owner_headers, gid, bob_email)
++        await add_member(client, owner_headers, gid, carol_email)
++        await client.delete(
++            f"/api/v1/groups/{gid}/members/{bob_id}", headers=owner_headers
++        )
++        body = await add_member(client, owner_headers, gid, bob_email)
++        assert [m["user_id"] for m in body["members"]] == [owner_id, carol_id, bob_id]
+diff --git a/tests/helpers_groups.py b/tests/helpers_groups.py
+new file mode 100644
+index 0000000..2f75c67
+--- /dev/null
++++ b/tests/helpers_groups.py
+@@ -0,0 +1,71 @@
++import uuid
++from typing import Any, cast
++
++from httpx import AsyncClient
++
++PASSWORD = "ValidPass1"
++
++
++async def new_user(
++    client: AsyncClient, prefix: str = "user"
++) -> tuple[str, str, dict[str, str]]:
++    """Register a user and log them in. Returns (id, email, auth headers)."""
++    email = f"{prefix}-{uuid.uuid4().hex[:10]}@example.com"
++    registered = await client.post(
++        "/api/v1/auth/register", json={"email": email, "password": PASSWORD}
++    )
++    assert registered.status_code == 201, registered.text
++    login = await client.post(
++        "/api/v1/auth/login", json={"email": email, "password": PASSWORD}
++    )
++    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
++    return str(registered.json()["id"]), email, headers
++
++
++async def new_group(
++    client: AsyncClient,
++    headers: dict[str, str],
++    currency: str = "EUR",
++    name: str = "Trip",
++) -> dict[str, Any]:
++    response = await client.post(
++        "/api/v1/groups", json={"name": name, "currency": currency}, headers=headers
++    )
++    assert response.status_code == 201, response.text
++    return cast(dict[str, Any], response.json())
++
++
++async def add_member(
++    client: AsyncClient, headers: dict[str, str], group_id: str, email: str
++) -> dict[str, Any]:
++    response = await client.post(
++        f"/api/v1/groups/{group_id}/members", json={"email": email}, headers=headers
++    )
++    assert response.status_code == 201, response.text
++    return cast(dict[str, Any], response.json())
++
++
++async def post_expense(
++    client: AsyncClient,
++    headers: dict[str, str],
++    group_id: str,
++    body: dict[str, Any],
++    key: str | None = None,
++) -> dict[str, Any]:
++    extra = {"Idempotency-Key": key} if key else {}
++    response = await client.post(
++        f"/api/v1/groups/{group_id}/expenses", json=body, headers={**headers, **extra}
++    )
++    assert response.status_code == 201, response.text
++    return cast(dict[str, Any], response.json())
++
++
++def equal_expense(
++    description: str, amount: int, user_ids: list[str], **extra: Any
++) -> dict[str, Any]:
++    return {
++        "description": description,
++        "amount_cents": amount,
++        "split": {"method": "equal", "entries": [{"user_id": u} for u in user_ids]},
++        **extra,
++    }
+diff --git a/tests/unit/test_money_and_ledger.py b/tests/unit/test_money_and_ledger.py
+new file mode 100644
+index 0000000..a6019cc
+--- /dev/null
++++ b/tests/unit/test_money_and_ledger.py
+@@ -0,0 +1,80 @@
++import uuid
++from fractions import Fraction
++
++import pytest
++
++from src.core.money import allocate, convert_to_group, format_rate, parse_rate
++from src.services.ledger import compute_transfers
++
++
++class TestAllocate:
++    def test_equal_split_gives_leftover_cent_to_earliest(self) -> None:
++        assert allocate(100, [Fraction(1)] * 3) == [34, 33, 33]
++
++    def test_leftover_goes_to_largest_fraction_not_earliest(self) -> None:
++        # 10 split 1:2 is 3.33 and 6.67; the second part loses more of a cent.
++        assert allocate(100, [Fraction(1), Fraction(2)]) == [33, 67]
++
++    def test_exact_fractions_are_not_rounded_first(self) -> None:
++        # 1/3 + 2/3 of 1000 = 333.33... + 666.66...; sums must stay exact.
++        assert sum(allocate(1000, [Fraction(1, 3), Fraction(2, 3)])) == 1000
++
++    def test_zero_weight_gets_nothing(self) -> None:
++        assert allocate(7, [Fraction(0), Fraction(5)]) == [0, 7]
++
++
++class TestMoney:
++    def test_conversion_rounds_halves_up(self) -> None:
++        assert convert_to_group(5, 500_000) == 3  # 2.5 -> 3
++        assert convert_to_group(4, 500_000) == 2
++        assert convert_to_group(1, 400_000) == 0
++
++    def test_parse_rate_accepts_up_to_six_decimals(self) -> None:
++        assert parse_rate("1.5") == 1_500_000
++        assert parse_rate("0.000001") == 1
++        assert format_rate(1_500_000) == "1.500000"
++
++    @pytest.mark.parametrize(
++        "text",
++        ["0", "0.0", "-1", "1e3", "1.0000001", "abc", ".5", "", "\u0663.5"],
++    )
++    def test_parse_rate_rejects_bad_values(self, text: str) -> None:
++        with pytest.raises(ValueError):
++            parse_rate(text)
++
++
++class FakeExpense:
++    def __init__(
++        self, paid: list[dict[str, object]], shares: list[dict[str, object]]
++    ) -> None:
++        self.paid_by = paid
++        self.shares = shares
++
++
++class FakeSettlement:
++    def __init__(self, from_user: uuid.UUID, to_user: uuid.UUID, amount: int) -> None:
++        self.from_user = from_user
++        self.to_user = to_user
++        self.amount_cents = amount
++
++
++class TestTransfers:
++    def test_biggest_debtor_pays_biggest_creditor(self) -> None:
++        a, b, c = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
++        balances = {a: -700, b: 500, c: 200}
++        transfers = compute_transfers([a, b, c], balances)
++        assert transfers == [
++            {"from_user": str(a), "to_user": str(b), "amount_cents": 500},
++            {"from_user": str(a), "to_user": str(c), "amount_cents": 200},
++        ]
++
++    def test_ties_go_to_whoever_joined_first(self) -> None:
++        a, b, c, d = (uuid.uuid4() for _ in range(4))
++        balances = {a: -100, b: -100, c: 100, d: 100}
++        transfers = compute_transfers([a, b, c, d], balances)
++        assert [t["from_user"] for t in transfers] == [str(a), str(b)]
++        assert [t["to_user"] for t in transfers] == [str(c), str(d)]
++
++    def test_nothing_to_transfer_when_settled(self) -> None:
++        a, b = uuid.uuid4(), uuid.uuid4()
++        assert compute_transfers([a, b], {a: 0, b: 0}) == []

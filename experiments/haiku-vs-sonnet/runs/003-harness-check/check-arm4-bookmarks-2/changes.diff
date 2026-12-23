@@ -1,0 +1,1678 @@
+diff --git a/alembic/env.py b/alembic/env.py
+index c175cb7..dd62f6c 100644
+--- a/alembic/env.py
++++ b/alembic/env.py
+@@ -9,7 +9,7 @@ from alembic import context
+ 
+ from src.core.config import settings
+ from src.db.base import Base
+-from src.models import user  # noqa: F401 — registers User model with metadata
++from src.models import bookmark, user  # noqa: F401 — registers models with metadata
+ 
+ config = context.config
+ config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+diff --git a/alembic/versions/0002_create_bookmarks_tables.py b/alembic/versions/0002_create_bookmarks_tables.py
+new file mode 100644
+index 0000000..9e39ba5
+--- /dev/null
++++ b/alembic/versions/0002_create_bookmarks_tables.py
+@@ -0,0 +1,66 @@
++"""create bookmarks and bookmark_tags tables
++
++Revision ID: 0002
++Revises: 0001
++Create Date: 2026-12-23
++
++"""
++
++from typing import Sequence, Union
++
++import sqlalchemy as sa
++
++from alembic import op
++
++revision: str = "0002"
++down_revision: Union[str, None] = "0001"
++branch_labels: Union[str, Sequence[str], None] = None
++depends_on: Union[str, Sequence[str], None] = None
++
++
++def upgrade() -> None:
++    op.create_table(
++        "bookmarks",
++        sa.Column("id", sa.Uuid(), nullable=False),
++        sa.Column("user_id", sa.Uuid(), nullable=False),
++        sa.Column("url", sa.String(2048), nullable=False),
++        sa.Column("url_key", sa.String(64), nullable=False),
++        sa.Column("title", sa.String(200), nullable=False),
++        sa.Column("notes", sa.String(2000), nullable=True),
++        sa.Column(
++            "is_archived", sa.Boolean(), nullable=False, server_default=sa.false()
++        ),
++        sa.Column(
++            "created_at",
++            sa.DateTime(timezone=True),
++            server_default=sa.func.now(),
++            nullable=False,
++        ),
++        sa.Column(
++            "updated_at",
++            sa.DateTime(timezone=True),
++            server_default=sa.func.now(),
++            nullable=False,
++        ),
++        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
++        sa.PrimaryKeyConstraint("id"),
++        sa.UniqueConstraint("user_id", "url_key", name="uq_bookmarks_user_id_url_key"),
++    )
++    op.create_index(op.f("ix_bookmarks_user_id"), "bookmarks", ["user_id"])
++
++    op.create_table(
++        "bookmark_tags",
++        sa.Column("bookmark_id", sa.Uuid(), nullable=False),
++        sa.Column("tag", sa.String(30), nullable=False),
++        sa.Column("position", sa.Integer(), nullable=False),
++        sa.ForeignKeyConstraint(["bookmark_id"], ["bookmarks.id"], ondelete="CASCADE"),
++        sa.PrimaryKeyConstraint("bookmark_id", "tag"),
++    )
++    op.create_index(op.f("ix_bookmark_tags_tag"), "bookmark_tags", ["tag"])
++
++
++def downgrade() -> None:
++    op.drop_index(op.f("ix_bookmark_tags_tag"), table_name="bookmark_tags")
++    op.drop_table("bookmark_tags")
++    op.drop_index(op.f("ix_bookmarks_user_id"), table_name="bookmarks")
++    op.drop_table("bookmarks")
+diff --git a/src/api/v1/endpoints/bookmarks.py b/src/api/v1/endpoints/bookmarks.py
+new file mode 100644
+index 0000000..07d115f
+--- /dev/null
++++ b/src/api/v1/endpoints/bookmarks.py
+@@ -0,0 +1,115 @@
++import uuid
++from typing import Annotated, Literal
++
++from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.api.dependencies import get_current_user
++from src.core.bookmark_rules import normalise_tag
++from src.db.session import get_db
++from src.models.user import User
++from src.schemas.bookmark import (
++    BookmarkCreate,
++    BookmarkPage,
++    BookmarkResponse,
++    BookmarkUpdate,
++    TagCount,
++)
++from src.services.bookmark_service import BookmarkService
++
++router = APIRouter(prefix="/bookmarks", tags=["bookmarks"])
++
++
++def _parse_id(raw: str) -> uuid.UUID | None:
++    try:
++        return uuid.UUID(raw)
++    except ValueError:
++        return None
++
++
++@router.post(
++    "",
++    response_model=BookmarkResponse,
++    status_code=status.HTTP_201_CREATED,
++)
++async def create_bookmark(
++    body: BookmarkCreate,
++    current_user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> BookmarkResponse:
++    return await BookmarkService(session).create(current_user.id, body)
++
++
++@router.get("", response_model=BookmarkPage)
++async def list_bookmarks(
++    tag: Annotated[list[str] | None, Query()] = None,
++    q: str | None = None,
++    archived: Literal["false", "true", "all"] = "false",
++    skip: Annotated[int, Query(ge=0)] = 0,
++    limit: Annotated[int, Query(ge=1, le=100)] = 20,
++    current_user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> BookmarkPage:
++    try:
++        tags = list(dict.fromkeys(normalise_tag(t) for t in (tag or [])))
++    except ValueError as exc:
++        raise HTTPException(status_code=422, detail=str(exc))
++    return await BookmarkService(session).list_bookmarks(
++        current_user.id,
++        tags=tags,
++        q=q,
++        archived=archived,
++        skip=skip,
++        limit=limit,
++    )
++
++
++# Declared before /{bookmark_id} so "tags" is not read as an id.
++@router.get("/tags", response_model=list[TagCount])
++async def tag_counts(
++    current_user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> list[TagCount]:
++    return await BookmarkService(session).tag_counts(current_user.id)
++
++
++@router.get("/{bookmark_id}", response_model=BookmarkResponse)
++async def get_bookmark(
++    bookmark_id: str,
++    current_user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> BookmarkResponse:
++    parsed = _parse_id(bookmark_id)
++    if parsed is None:
++        raise _not_found()
++    return await BookmarkService(session).get(current_user.id, parsed)
++
++
++@router.patch("/{bookmark_id}", response_model=BookmarkResponse)
++async def update_bookmark(
++    bookmark_id: str,
++    body: BookmarkUpdate,
++    current_user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> BookmarkResponse:
++    parsed = _parse_id(bookmark_id)
++    if parsed is None:
++        raise _not_found()
++    return await BookmarkService(session).update(current_user.id, parsed, body)
++
++
++@router.delete("/{bookmark_id}", status_code=status.HTTP_204_NO_CONTENT)
++async def delete_bookmark(
++    bookmark_id: str,
++    current_user: User = Depends(get_current_user),
++    session: AsyncSession = Depends(get_db),
++) -> Response:
++    parsed = _parse_id(bookmark_id)
++    if parsed is None:
++        raise _not_found()
++    await BookmarkService(session).delete(current_user.id, parsed)
++    return Response(status_code=status.HTTP_204_NO_CONTENT)
++
++
++def _not_found() -> HTTPException:
++    return HTTPException(status_code=404, detail="Bookmark not found")
+diff --git a/src/api/v1/router.py b/src/api/v1/router.py
+index 023df5c..3ce6db3 100644
+--- a/src/api/v1/router.py
++++ b/src/api/v1/router.py
+@@ -1,6 +1,8 @@
+ from fastapi import APIRouter
+ 
+ from src.api.v1.endpoints.auth import router as auth_router
++from src.api.v1.endpoints.bookmarks import router as bookmarks_router
+ 
+ v1_router = APIRouter(prefix="/api/v1")
+ v1_router.include_router(auth_router)
++v1_router.include_router(bookmarks_router)
+diff --git a/src/core/bookmark_rules.py b/src/core/bookmark_rules.py
+new file mode 100644
+index 0000000..4fcc2d6
+--- /dev/null
++++ b/src/core/bookmark_rules.py
+@@ -0,0 +1,69 @@
++"""Validation and normalisation rules for bookmarks.
++
++Kept free of framework and database imports so the rules can be unit tested
++on their own.
++"""
++
++import hashlib
++from urllib.parse import urlsplit, urlunsplit
++
++MAX_URL_LENGTH = 2048
++MAX_TITLE_LENGTH = 200
++MAX_NOTES_LENGTH = 2000
++MAX_TAG_LENGTH = 30
++MAX_TAGS = 10
++
++ALLOWED_SCHEMES = ("http", "https")
++
++
++def validate_url(raw: str) -> str:
++    """Strip surrounding whitespace and check the URL. Return the stored form."""
++    url = raw.strip()
++    if len(url) > MAX_URL_LENGTH:
++        raise ValueError(f"URL must be at most {MAX_URL_LENGTH} characters")
++    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
++        raise ValueError("URL must not contain whitespace or control characters")
++    try:
++        parts = urlsplit(url)
++        parts.port  # noqa: B018 - raises ValueError for a malformed port
++    except ValueError as exc:
++        raise ValueError("URL is malformed") from exc
++    if parts.scheme.lower() not in ALLOWED_SCHEMES:
++        raise ValueError("URL must use http or https")
++    if not parts.hostname:
++        raise ValueError("URL must include a host")
++    return url
++
++
++def normalise_url(url: str) -> str:
++    """Return the form used to detect duplicate bookmarks.
++
++    The scheme and host are lowercased, the fragment is dropped and one
++    trailing slash at the end of the path is removed. Path and query are kept
++    as they are. Userinfo keeps its case.
++    """
++    parts = urlsplit(url)
++    userinfo, at, hostport = parts.netloc.rpartition("@")
++    netloc = f"{userinfo}{at}{hostport.lower()}"
++    path = parts.path.removesuffix("/")
++    return urlunsplit((parts.scheme.lower(), netloc, path, parts.query, ""))
++
++
++def url_key(url: str) -> str:
++    """Fixed-size key stored in the database and covered by a unique constraint."""
++    return hashlib.sha256(normalise_url(url).encode("utf-8")).hexdigest()
++
++
++def normalise_tag(raw: str) -> str:
++    tag = raw.strip().lower()
++    if not 1 <= len(tag) <= MAX_TAG_LENGTH:
++        raise ValueError(f"Each tag must be 1 to {MAX_TAG_LENGTH} characters")
++    return tag
++
++
++def normalise_tags(raw: list[str]) -> list[str]:
++    """Normalise each tag, drop repeats (keeping the first) and cap the count."""
++    unique = list(dict.fromkeys(normalise_tag(tag) for tag in raw))
++    if len(unique) > MAX_TAGS:
++        raise ValueError(f"A bookmark may have at most {MAX_TAGS} tags")
++    return unique
+diff --git a/src/core/exceptions.py b/src/core/exceptions.py
+index 2091bac..3868972 100644
+--- a/src/core/exceptions.py
++++ b/src/core/exceptions.py
+@@ -43,3 +43,26 @@ async def inactive_account_handler(
+         status_code=403,
+         content={"detail": "Account is not active"},
+     )
++
++
++class BookmarkNotFoundError(Exception):
++    pass
++
++
++class DuplicateBookmarkError(Exception):
++    pass
++
++
++async def bookmark_not_found_handler(
++    request: Request, exc: BookmarkNotFoundError
++) -> JSONResponse:
++    return JSONResponse(status_code=404, content={"detail": "Bookmark not found"})
++
++
++async def duplicate_bookmark_handler(
++    request: Request, exc: DuplicateBookmarkError
++) -> JSONResponse:
++    return JSONResponse(
++        status_code=409,
++        content={"detail": "A bookmark for this URL already exists"},
++    )
+diff --git a/src/main.py b/src/main.py
+index a0f8d75..81c27bd 100644
+--- a/src/main.py
++++ b/src/main.py
+@@ -7,9 +7,13 @@ from fastapi.middleware.cors import CORSMiddleware
+ from src.api.v1.router import v1_router
+ from src.core.config import settings
+ from src.core.exceptions import (
++    BookmarkNotFoundError,
++    DuplicateBookmarkError,
+     EmailAlreadyRegisteredError,
+     InactiveAccountError,
+     InvalidCredentialsError,
++    bookmark_not_found_handler,
++    duplicate_bookmark_handler,
+     email_already_registered_handler,
+     inactive_account_handler,
+     invalid_credentials_handler,
+@@ -36,5 +40,7 @@ app.add_middleware(
+ app.add_exception_handler(EmailAlreadyRegisteredError, email_already_registered_handler)  # type: ignore[arg-type]
+ app.add_exception_handler(InvalidCredentialsError, invalid_credentials_handler)  # type: ignore[arg-type]
+ app.add_exception_handler(InactiveAccountError, inactive_account_handler)  # type: ignore[arg-type]
++app.add_exception_handler(BookmarkNotFoundError, bookmark_not_found_handler)  # type: ignore[arg-type]
++app.add_exception_handler(DuplicateBookmarkError, duplicate_bookmark_handler)  # type: ignore[arg-type]
+ 
+ app.include_router(v1_router)
+diff --git a/src/models/bookmark.py b/src/models/bookmark.py
+new file mode 100644
+index 0000000..284cd37
+--- /dev/null
++++ b/src/models/bookmark.py
+@@ -0,0 +1,59 @@
++import uuid
++from datetime import datetime, timezone
++
++from sqlalchemy import (
++    Boolean,
++    DateTime,
++    ForeignKey,
++    Integer,
++    String,
++    UniqueConstraint,
++    false,
++    func,
++)
++from sqlalchemy.orm import Mapped, mapped_column
++
++from src.db.base import Base
++
++
++class Bookmark(Base):
++    __tablename__ = "bookmarks"
++    __table_args__ = (
++        UniqueConstraint("user_id", "url_key", name="uq_bookmarks_user_id_url_key"),
++    )
++
++    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
++    user_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
++    )
++    url: Mapped[str] = mapped_column(String(2048), nullable=False)
++    # sha256 of the normalised URL, used for the duplicate check
++    url_key: Mapped[str] = mapped_column(String(64), nullable=False)
++    title: Mapped[str] = mapped_column(String(200), nullable=False)
++    notes: Mapped[str | None] = mapped_column(String(2000), nullable=True)
++    is_archived: Mapped[bool] = mapped_column(
++        Boolean, nullable=False, server_default=false(), default=False
++    )
++    created_at: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True),
++        nullable=False,
++        server_default=func.now(),
++        default=lambda: datetime.now(timezone.utc),
++    )
++    updated_at: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True),
++        nullable=False,
++        server_default=func.now(),
++        default=lambda: datetime.now(timezone.utc),
++    )
++
++
++class BookmarkTag(Base):
++    __tablename__ = "bookmark_tags"
++
++    bookmark_id: Mapped[uuid.UUID] = mapped_column(
++        ForeignKey("bookmarks.id", ondelete="CASCADE"), primary_key=True
++    )
++    tag: Mapped[str] = mapped_column(String(30), primary_key=True, index=True)
++    # Position in the order the user gave the tags
++    position: Mapped[int] = mapped_column(Integer, nullable=False)
+diff --git a/src/repositories/bookmark_repository.py b/src/repositories/bookmark_repository.py
+new file mode 100644
+index 0000000..bd6bbf1
+--- /dev/null
++++ b/src/repositories/bookmark_repository.py
+@@ -0,0 +1,164 @@
++import uuid
++from typing import Any, Literal
++
++from sqlalchemy import Select, delete, func, select
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.models.bookmark import Bookmark, BookmarkTag
++
++ArchivedFilter = Literal["false", "true", "all"]
++
++
++class BookmarkRepository:
++    def __init__(self, session: AsyncSession) -> None:
++        self._session = session
++
++    async def get_for_user(
++        self, user_id: uuid.UUID, bookmark_id: uuid.UUID
++    ) -> Bookmark | None:
++        result = await self._session.execute(
++            select(Bookmark).where(
++                Bookmark.id == bookmark_id, Bookmark.user_id == user_id
++            )
++        )
++        return result.scalar_one_or_none()
++
++    async def find_by_url_key(
++        self,
++        user_id: uuid.UUID,
++        key: str,
++        exclude_id: uuid.UUID | None = None,
++    ) -> Bookmark | None:
++        stmt = select(Bookmark).where(
++            Bookmark.user_id == user_id, Bookmark.url_key == key
++        )
++        if exclude_id is not None:
++            stmt = stmt.where(Bookmark.id != exclude_id)
++        result = await self._session.execute(stmt)
++        return result.scalar_one_or_none()
++
++    async def list_for_user(
++        self,
++        user_id: uuid.UUID,
++        *,
++        tags: list[str],
++        q: str | None,
++        archived: ArchivedFilter,
++        skip: int,
++        limit: int,
++    ) -> tuple[list[Bookmark], int]:
++        conditions = self._conditions(user_id, tags=tags, archived=archived)
++        order = (Bookmark.created_at.desc(), Bookmark.id.desc())
++
++        if q:
++            # SQLite's lower() only folds ASCII, so the text match is done in
++            # Python, where lower() handles every script. lower() rather than
++            # casefold() so that "ss" does not match "ß". Each row is only the
++            # user's own rows already narrowed by the other filters.
++            rows_result = await self._session.execute(
++                select(Bookmark).where(*conditions).order_by(*order)
++            )
++            needle = q.lower()
++            matched = [
++                b
++                for b in rows_result.scalars().all()
++                if needle in b.title.lower() or needle in (b.notes or "").lower()
++            ]
++            return matched[skip : skip + limit], len(matched)
++
++        total_result = await self._session.execute(
++            select(func.count()).select_from(Bookmark).where(*conditions)
++        )
++        total = int(total_result.scalar_one())
++
++        page_result = await self._session.execute(
++            select(Bookmark)
++            .where(*conditions)
++            .order_by(*order)
++            .offset(skip)
++            .limit(limit)
++        )
++        return list(page_result.scalars().all()), total
++
++    @staticmethod
++    def _conditions(
++        user_id: uuid.UUID,
++        *,
++        tags: list[str],
++        archived: ArchivedFilter,
++    ) -> list[Any]:
++        conditions = [Bookmark.user_id == user_id]
++        if archived == "false":
++            conditions.append(Bookmark.is_archived.is_(False))
++        elif archived == "true":
++            conditions.append(Bookmark.is_archived.is_(True))
++        # Every tag must be present, so each one gets its own subquery
++        for tag in tags:
++            conditions.append(
++                Bookmark.id.in_(
++                    select(BookmarkTag.bookmark_id).where(BookmarkTag.tag == tag)
++                )
++            )
++        # The q filter is applied in list_for_user, not here.
++        return conditions
++
++    async def tags_for(
++        self, bookmark_ids: list[uuid.UUID]
++    ) -> dict[uuid.UUID, list[str]]:
++        result: dict[uuid.UUID, list[str]] = {bid: [] for bid in bookmark_ids}
++        if not bookmark_ids:
++            return result
++        rows = await self._session.execute(
++            select(BookmarkTag.bookmark_id, BookmarkTag.tag)
++            .where(BookmarkTag.bookmark_id.in_(bookmark_ids))
++            .order_by(BookmarkTag.bookmark_id, BookmarkTag.position)
++        )
++        for bookmark_id, tag in rows.all():
++            result[bookmark_id].append(tag)
++        return result
++
++    async def tag_counts(self, user_id: uuid.UUID) -> list[tuple[str, int]]:
++        count = func.count(BookmarkTag.bookmark_id)
++        stmt: Select[Any] = (
++            select(BookmarkTag.tag, count.label("count"))
++            .join(Bookmark, Bookmark.id == BookmarkTag.bookmark_id)
++            .where(Bookmark.user_id == user_id, Bookmark.is_archived.is_(False))
++            .group_by(BookmarkTag.tag)
++            .order_by(count.desc(), BookmarkTag.tag.asc())
++        )
++        result = await self._session.execute(stmt)
++        return [(tag, int(n)) for tag, n in result.all()]
++
++    def add(self, bookmark: Bookmark) -> None:
++        self._session.add(bookmark)
++
++    def add_tags(self, bookmark_id: uuid.UUID, tags: list[str]) -> None:
++        self._session.add_all(
++            BookmarkTag(bookmark_id=bookmark_id, tag=tag, position=i)
++            for i, tag in enumerate(tags)
++        )
++
++    async def replace_tags(self, bookmark_id: uuid.UUID, tags: list[str]) -> None:
++        # Deleted with a statement, not through the ORM, so the new rows can
++        # reuse the same (bookmark_id, tag) keys without a conflict on flush.
++        await self._session.execute(
++            delete(BookmarkTag).where(BookmarkTag.bookmark_id == bookmark_id)
++        )
++        self.add_tags(bookmark_id, tags)
++
++    async def delete_bookmark(self, bookmark: Bookmark) -> None:
++        # SQLite does not enforce foreign keys unless asked, so tags are removed
++        # explicitly as well as by the ON DELETE CASCADE.
++        await self._session.execute(
++            delete(BookmarkTag).where(BookmarkTag.bookmark_id == bookmark.id)
++        )
++        await self._session.delete(bookmark)
++
++    async def flush(self) -> None:
++        await self._session.flush()
++
++    async def commit(self) -> None:
++        await self._session.commit()
++
++    async def rollback(self) -> None:
++        await self._session.rollback()
+diff --git a/src/schemas/bookmark.py b/src/schemas/bookmark.py
+new file mode 100644
+index 0000000..804b18a
+--- /dev/null
++++ b/src/schemas/bookmark.py
+@@ -0,0 +1,127 @@
++import uuid
++from datetime import datetime
++from typing import Any
++
++from pydantic import BaseModel, field_validator, model_validator
++
++from src.core.bookmark_rules import (
++    MAX_NOTES_LENGTH,
++    MAX_TITLE_LENGTH,
++    normalise_tags,
++    validate_url,
++)
++
++# Fields that may be sent as null in PATCH only to clear them. Here null is
++# always rejected.
++_NOT_NULLABLE_FIELDS = ("url", "title", "tags", "is_archived")
++
++
++def _validate_title(v: str) -> str:
++    title = v.strip()
++    if not 1 <= len(title) <= MAX_TITLE_LENGTH:
++        raise ValueError(f"Title must be 1 to {MAX_TITLE_LENGTH} characters")
++    return title
++
++
++def _validate_notes(v: str | None) -> str | None:
++    if v is not None and len(v) > MAX_NOTES_LENGTH:
++        raise ValueError(f"Notes must be at most {MAX_NOTES_LENGTH} characters")
++    return v
++
++
++class BookmarkCreate(BaseModel):
++    url: str
++    title: str
++    notes: str | None = None
++    tags: list[str] = []
++
++    @model_validator(mode="before")
++    @classmethod
++    def reject_null_required(cls, data: Any) -> Any:
++        if isinstance(data, dict):
++            for field in _NOT_NULLABLE_FIELDS:
++                if field in data and data[field] is None:
++                    raise ValueError(f"{field} cannot be null")
++        return data
++
++    @field_validator("url")
++    @classmethod
++    def check_url(cls, v: str) -> str:
++        return validate_url(v)
++
++    @field_validator("title")
++    @classmethod
++    def check_title(cls, v: str) -> str:
++        return _validate_title(v)
++
++    @field_validator("notes")
++    @classmethod
++    def check_notes(cls, v: str | None) -> str | None:
++        return _validate_notes(v)
++
++    @field_validator("tags")
++    @classmethod
++    def check_tags(cls, v: list[str]) -> list[str]:
++        return normalise_tags(v)
++
++
++class BookmarkUpdate(BaseModel):
++    """PATCH body. Only the fields that are present are changed."""
++
++    url: str | None = None
++    title: str | None = None
++    notes: str | None = None
++    tags: list[str] | None = None
++    is_archived: bool | None = None
++
++    @model_validator(mode="before")
++    @classmethod
++    def reject_null_required(cls, data: Any) -> Any:
++        if isinstance(data, dict):
++            for field in _NOT_NULLABLE_FIELDS:
++                if field in data and data[field] is None:
++                    raise ValueError(f"{field} cannot be null")
++        return data
++
++    @field_validator("url")
++    @classmethod
++    def check_url(cls, v: str | None) -> str | None:
++        return validate_url(v) if v is not None else v
++
++    @field_validator("title")
++    @classmethod
++    def check_title(cls, v: str | None) -> str | None:
++        return _validate_title(v) if v is not None else v
++
++    @field_validator("notes")
++    @classmethod
++    def check_notes(cls, v: str | None) -> str | None:
++        return _validate_notes(v)
++
++    @field_validator("tags")
++    @classmethod
++    def check_tags(cls, v: list[str] | None) -> list[str] | None:
++        return normalise_tags(v) if v is not None else v
++
++
++class BookmarkResponse(BaseModel):
++    id: uuid.UUID
++    url: str
++    title: str
++    notes: str | None
++    tags: list[str]
++    is_archived: bool
++    created_at: datetime
++    updated_at: datetime
++
++
++class BookmarkPage(BaseModel):
++    items: list[BookmarkResponse]
++    total: int
++    skip: int
++    limit: int
++
++
++class TagCount(BaseModel):
++    tag: str
++    count: int
+diff --git a/src/services/bookmark_service.py b/src/services/bookmark_service.py
+new file mode 100644
+index 0000000..88ff63a
+--- /dev/null
++++ b/src/services/bookmark_service.py
+@@ -0,0 +1,144 @@
++import uuid
++from datetime import datetime, timezone
++
++from sqlalchemy.exc import IntegrityError
++from sqlalchemy.ext.asyncio import AsyncSession
++
++from src.core.bookmark_rules import url_key
++from src.core.exceptions import BookmarkNotFoundError, DuplicateBookmarkError
++from src.models.bookmark import Bookmark
++from src.repositories.bookmark_repository import ArchivedFilter, BookmarkRepository
++from src.schemas.bookmark import (
++    BookmarkCreate,
++    BookmarkPage,
++    BookmarkResponse,
++    BookmarkUpdate,
++    TagCount,
++)
++
++
++def _utc(value: datetime) -> datetime:
++    # SQLite returns naive datetimes, so a row read back would differ from the
++    # value returned at creation. Always report aware UTC.
++    if value.tzinfo is None:
++        return value.replace(tzinfo=timezone.utc)
++    return value.astimezone(timezone.utc)
++
++
++def _to_response(bookmark: Bookmark, tags: list[str]) -> BookmarkResponse:
++    return BookmarkResponse(
++        id=bookmark.id,
++        url=bookmark.url,
++        title=bookmark.title,
++        notes=bookmark.notes,
++        tags=tags,
++        is_archived=bookmark.is_archived,
++        created_at=_utc(bookmark.created_at),
++        updated_at=_utc(bookmark.updated_at),
++    )
++
++
++class BookmarkService:
++    def __init__(self, session: AsyncSession) -> None:
++        self._session = session
++        self._repo = BookmarkRepository(session)
++
++    async def create(
++        self, user_id: uuid.UUID, data: BookmarkCreate
++    ) -> BookmarkResponse:
++        key = url_key(data.url)
++        if await self._repo.find_by_url_key(user_id, key) is not None:
++            raise DuplicateBookmarkError()
++
++        now = datetime.now(timezone.utc)
++        bookmark = Bookmark(
++            id=uuid.uuid4(),
++            user_id=user_id,
++            url=data.url,
++            url_key=key,
++            title=data.title,
++            notes=data.notes,
++            is_archived=False,
++            created_at=now,
++            updated_at=now,
++        )
++        self._repo.add(bookmark)
++        self._repo.add_tags(bookmark.id, data.tags)
++        await self._commit_or_duplicate()
++        return _to_response(bookmark, data.tags)
++
++    async def get(self, user_id: uuid.UUID, bookmark_id: uuid.UUID) -> BookmarkResponse:
++        bookmark = await self._require(user_id, bookmark_id)
++        tags = await self._repo.tags_for([bookmark.id])
++        return _to_response(bookmark, tags[bookmark.id])
++
++    async def update(
++        self, user_id: uuid.UUID, bookmark_id: uuid.UUID, data: BookmarkUpdate
++    ) -> BookmarkResponse:
++        bookmark = await self._require(user_id, bookmark_id)
++        changes = data.model_dump(exclude_unset=True)
++
++        if "url" in changes:
++            key = url_key(changes["url"])
++            clash = await self._repo.find_by_url_key(
++                user_id, key, exclude_id=bookmark.id
++            )
++            if clash is not None:
++                raise DuplicateBookmarkError()
++            bookmark.url = changes["url"]
++            bookmark.url_key = key
++        if "title" in changes:
++            bookmark.title = changes["title"]
++        if "notes" in changes:
++            bookmark.notes = changes["notes"]
++        if "is_archived" in changes:
++            bookmark.is_archived = changes["is_archived"]
++
++        if "tags" in changes:
++            await self._repo.replace_tags(bookmark.id, changes["tags"])
++        bookmark.updated_at = datetime.now(timezone.utc)
++
++        await self._commit_or_duplicate()
++        tags = await self._repo.tags_for([bookmark.id])
++        return _to_response(bookmark, tags[bookmark.id])
++
++    async def delete(self, user_id: uuid.UUID, bookmark_id: uuid.UUID) -> None:
++        bookmark = await self._require(user_id, bookmark_id)
++        await self._repo.delete_bookmark(bookmark)
++        await self._repo.commit()
++
++    async def list_bookmarks(
++        self,
++        user_id: uuid.UUID,
++        *,
++        tags: list[str],
++        q: str | None,
++        archived: ArchivedFilter,
++        skip: int,
++        limit: int,
++    ) -> BookmarkPage:
++        bookmarks, total = await self._repo.list_for_user(
++            user_id, tags=tags, q=q, archived=archived, skip=skip, limit=limit
++        )
++        tag_map = await self._repo.tags_for([b.id for b in bookmarks])
++        items = [_to_response(b, tag_map[b.id]) for b in bookmarks]
++        return BookmarkPage(items=items, total=total, skip=skip, limit=limit)
++
++    async def tag_counts(self, user_id: uuid.UUID) -> list[TagCount]:
++        rows = await self._repo.tag_counts(user_id)
++        return [TagCount(tag=tag, count=count) for tag, count in rows]
++
++    async def _require(self, user_id: uuid.UUID, bookmark_id: uuid.UUID) -> Bookmark:
++        bookmark = await self._repo.get_for_user(user_id, bookmark_id)
++        if bookmark is None:
++            raise BookmarkNotFoundError()
++        return bookmark
++
++    async def _commit_or_duplicate(self) -> None:
++        # The unique (user_id, url_key) constraint catches a concurrent insert
++        # that the check above missed.
++        try:
++            await self._repo.commit()
++        except IntegrityError as exc:
++            await self._repo.rollback()
++            raise DuplicateBookmarkError() from exc
+diff --git a/tests/integration/test_bookmark_endpoints.py b/tests/integration/test_bookmark_endpoints.py
+new file mode 100644
+index 0000000..315eee6
+--- /dev/null
++++ b/tests/integration/test_bookmark_endpoints.py
+@@ -0,0 +1,559 @@
++import uuid
++
++import pytest
++from httpx import AsyncClient
++from sqlalchemy import text
++from sqlalchemy.ext.asyncio import AsyncSession
++
++BASE = "/api/v1/bookmarks"
++
++
++@pytest.fixture(autouse=True)
++async def clean_bookmarks(db_session: AsyncSession):
++    yield
++    await db_session.execute(text("DELETE FROM bookmark_tags"))
++    await db_session.execute(text("DELETE FROM bookmarks"))
++    await db_session.commit()
++
++
++async def _auth_headers(client: AsyncClient) -> dict[str, str]:
++    email = f"user-{uuid.uuid4().hex}@example.com"
++    password = "ValidPass1"
++    reg = await client.post(
++        "/api/v1/auth/register", json={"email": email, "password": password}
++    )
++    assert reg.status_code == 201
++    login = await client.post(
++        "/api/v1/auth/login", json={"email": email, "password": password}
++    )
++    return {"Authorization": f"Bearer {login.json()['access_token']}"}
++
++
++@pytest.fixture
++async def headers(client: AsyncClient) -> dict[str, str]:
++    return await _auth_headers(client)
++
++
++@pytest.fixture
++async def other_headers(client: AsyncClient) -> dict[str, str]:
++    return await _auth_headers(client)
++
++
++async def _create(client: AsyncClient, headers, **overrides):
++    body = {"url": "https://example.com/page", "title": "A page"}
++    body.update(overrides)
++    return await client.post(BASE, json=body, headers=headers)
++
++
++class TestAuthentication:
++    async def test_missing_token_returns_401(self, client: AsyncClient):
++        resp = await client.get(BASE)
++        assert resp.status_code == 401
++
++    async def test_invalid_token_returns_401(self, client: AsyncClient):
++        resp = await client.get(BASE, headers={"Authorization": "Bearer nonsense"})
++        assert resp.status_code == 401
++
++    async def test_all_endpoints_require_token(self, client: AsyncClient, headers):
++        bid = (await _create(client, headers)).json()["id"]
++        requests = [
++            ("post", BASE, {"url": "https://a.com", "title": "t"}),
++            ("get", BASE, None),
++            ("get", f"{BASE}/tags", None),
++            ("get", f"{BASE}/{bid}", None),
++            ("patch", f"{BASE}/{bid}", {"title": "x"}),
++            ("delete", f"{BASE}/{bid}", None),
++        ]
++        for method, path, body in requests:
++            kwargs = {"json": body} if body is not None else {}
++            resp = await getattr(client, method)(path, **kwargs)
++            assert resp.status_code == 401, (method, path)
++
++
++class TestCreate:
++    async def test_create_returns_201_and_bookmark(self, client, headers):
++        resp = await _create(
++            client, headers, notes="why", tags=["Python", " python ", "web"]
++        )
++        assert resp.status_code == 201
++        data = resp.json()
++        assert data["url"] == "https://example.com/page"
++        assert data["title"] == "A page"
++        assert data["notes"] == "why"
++        assert data["tags"] == ["python", "web"]
++        assert data["is_archived"] is False
++        assert uuid.UUID(data["id"])
++        assert data["created_at"] and data["updated_at"]
++
++    async def test_defaults(self, client, headers):
++        data = (await _create(client, headers)).json()
++        assert data["notes"] is None
++        assert data["tags"] == []
++
++    async def test_url_and_title_are_trimmed(self, client, headers):
++        data = (
++            await _create(
++                client, headers, url="  https://example.com/X  ", title="  T  "
++            )
++        ).json()
++        assert data["url"] == "https://example.com/X"
++        assert data["title"] == "T"
++
++    @pytest.mark.parametrize(
++        "overrides",
++        [
++            {"url": "ftp://example.com"},
++            {"url": "not a url"},
++            {"url": "https://example.com/" + "a" * 2048},
++            {"title": "   "},
++            {"title": "x" * 201},
++            {"notes": "x" * 2001},
++            {"tags": [""]},
++            {"tags": ["x" * 31]},
++            {"tags": [f"t{i}" for i in range(11)]},
++            {"tags": None},
++            {"url": None},
++            {"title": None},
++        ],
++    )
++    async def test_invalid_returns_422(self, client, headers, overrides):
++        resp = await _create(client, headers, **overrides)
++        assert resp.status_code == 422
++
++    async def test_missing_required_returns_422(self, client, headers):
++        resp = await client.post(BASE, json={"title": "t"}, headers=headers)
++        assert resp.status_code == 422
++
++    async def test_boundaries_accepted(self, client, headers):
++        resp = await _create(
++            client,
++            headers,
++            url="https://example.com/" + "a" * (2048 - len("https://example.com/")),
++            title="t" * 200,
++            notes="n" * 2000,
++            tags=[f"t{i}" for i in range(9)] + ["x" * 30],
++        )
++        assert resp.status_code == 201
++        assert len(resp.json()["tags"]) == 10
++
++    async def test_repeated_tags_do_not_count_against_limit(self, client, headers):
++        tags = [f"t{i}" for i in range(10)] + ["T0"]
++        resp = await _create(client, headers, tags=tags)
++        assert resp.status_code == 201
++        assert resp.json()["tags"] == [f"t{i}" for i in range(10)]
++
++
++class TestDuplicates:
++    async def test_same_url_conflicts(self, client, headers):
++        await _create(client, headers)
++        assert (await _create(client, headers, title="again")).status_code == 409
++
++    async def test_equivalent_url_conflicts(self, client, headers):
++        await _create(client, headers, url="https://example.com/a")
++        for url in [
++            "HTTPS://EXAMPLE.com/a",
++            "https://example.com/a/",
++            "https://example.com/a#section",
++        ]:
++            assert (await _create(client, headers, url=url)).status_code == 409, url
++
++    async def test_path_case_difference_is_not_duplicate(self, client, headers):
++        await _create(client, headers, url="https://example.com/a")
++        assert (
++            await _create(client, headers, url="https://example.com/A")
++        ).status_code == 201
++
++    async def test_archived_bookmark_still_counts(self, client, headers):
++        bid = (await _create(client, headers)).json()["id"]
++        await client.patch(f"{BASE}/{bid}", json={"is_archived": True}, headers=headers)
++        assert (await _create(client, headers)).status_code == 409
++
++    async def test_other_users_may_save_same_url(self, client, headers, other_headers):
++        await _create(client, headers)
++        assert (await _create(client, other_headers)).status_code == 201
++
++    async def test_update_to_duplicate_url_returns_409(self, client, headers):
++        await _create(client, headers, url="https://example.com/one")
++        bid = (await _create(client, headers, url="https://example.com/two")).json()[
++            "id"
++        ]
++        resp = await client.patch(
++            f"{BASE}/{bid}", json={"url": "https://EXAMPLE.com/one/"}, headers=headers
++        )
++        assert resp.status_code == 409
++
++    async def test_update_keeping_own_url_is_fine(self, client, headers):
++        bid = (await _create(client, headers, url="https://example.com/x")).json()["id"]
++        resp = await client.patch(
++            f"{BASE}/{bid}", json={"url": "https://example.com/x/#f"}, headers=headers
++        )
++        assert resp.status_code == 200
++
++
++class TestRead:
++    async def test_read_own(self, client, headers):
++        created = (await _create(client, headers, tags=["a"])).json()
++        resp = await client.get(f"{BASE}/{created['id']}", headers=headers)
++        assert resp.status_code == 200
++        assert resp.json() == created
++
++    async def test_other_users_bookmark_is_404(self, client, headers, other_headers):
++        bid = (await _create(client, headers)).json()["id"]
++        resp = await client.get(f"{BASE}/{bid}", headers=other_headers)
++        assert resp.status_code == 404
++        missing = await client.get(f"{BASE}/{uuid.uuid4()}", headers=other_headers)
++        assert missing.status_code == 404
++        assert resp.json() == missing.json()
++
++    async def test_malformed_id_is_404(self, client, headers):
++        resp = await client.get(f"{BASE}/not-a-uuid", headers=headers)
++        assert resp.status_code == 404
++
++
++class TestList:
++    async def test_envelope_and_newest_first(self, client, headers):
++        first = (await _create(client, headers, url="https://a.com/1")).json()
++        second = (await _create(client, headers, url="https://a.com/2")).json()
++        resp = await client.get(BASE, headers=headers)
++        assert resp.status_code == 200
++        data = resp.json()
++        assert data["total"] == 2
++        assert data["skip"] == 0
++        assert data["limit"] == 20
++        assert [i["id"] for i in data["items"]] == [second["id"], first["id"]]
++
++    async def test_only_own_bookmarks(self, client, headers, other_headers):
++        await _create(client, other_headers)
++        resp = await client.get(BASE, headers=headers)
++        assert resp.json()["total"] == 0
++
++    async def test_pagination_total_counts_all(self, client, headers):
++        for i in range(5):
++            await _create(client, headers, url=f"https://a.com/{i}")
++        resp = await client.get(BASE, params={"skip": 1, "limit": 2}, headers=headers)
++        data = resp.json()
++        assert data["total"] == 5
++        assert data["skip"] == 1
++        assert data["limit"] == 2
++        assert len(data["items"]) == 2
++
++    async def test_skip_past_end_gives_empty_items(self, client, headers):
++        await _create(client, headers)
++        resp = await client.get(BASE, params={"skip": 10}, headers=headers)
++        assert resp.json()["items"] == []
++        assert resp.json()["total"] == 1
++
++    @pytest.mark.parametrize(
++        "params",
++        [
++            {"skip": -1},
++            {"limit": 0},
++            {"limit": 101},
++            {"archived": "maybe"},
++        ],
++    )
++    async def test_out_of_range_params_422(self, client, headers, params):
++        resp = await client.get(BASE, params=params, headers=headers)
++        assert resp.status_code == 422
++
++    async def test_limit_100_allowed(self, client, headers):
++        resp = await client.get(BASE, params={"limit": 100}, headers=headers)
++        assert resp.status_code == 200
++
++    async def test_archived_filter(self, client, headers):
++        active = (await _create(client, headers, url="https://a.com/active")).json()
++        arch = (await _create(client, headers, url="https://a.com/arch")).json()
++        await client.patch(
++            f"{BASE}/{arch['id']}", json={"is_archived": True}, headers=headers
++        )
++
++        def ids(resp):
++            return {i["id"] for i in resp.json()["items"]}
++
++        default = await client.get(BASE, headers=headers)
++        assert ids(default) == {active["id"]}
++        assert ids(
++            await client.get(BASE, params={"archived": "false"}, headers=headers)
++        ) == {active["id"]}
++        assert ids(
++            await client.get(BASE, params={"archived": "true"}, headers=headers)
++        ) == {arch["id"]}
++        all_resp = await client.get(BASE, params={"archived": "all"}, headers=headers)
++        assert ids(all_resp) == {active["id"], arch["id"]}
++        assert all_resp.json()["total"] == 2
++
++    async def test_tag_filter_requires_all_tags(self, client, headers):
++        both = (
++            await _create(client, headers, url="https://a.com/1", tags=["py", "web"])
++        ).json()
++        await _create(client, headers, url="https://a.com/2", tags=["py"])
++        await _create(client, headers, url="https://a.com/3", tags=["web", "go"])
++
++        resp = await client.get(BASE, params={"tag": ["py", "web"]}, headers=headers)
++        data = resp.json()
++        assert data["total"] == 1
++        assert [i["id"] for i in data["items"]] == [both["id"]]
++
++    async def test_tag_filter_ignores_case_and_whitespace(self, client, headers):
++        bm = (await _create(client, headers, tags=["python"])).json()
++        resp = await client.get(BASE, params={"tag": "  PYTHON "}, headers=headers)
++        assert [i["id"] for i in resp.json()["items"]] == [bm["id"]]
++
++    async def test_tag_filter_matches_whole_tags_only(self, client, headers):
++        await _create(client, headers, tags=["python3"])
++        resp = await client.get(BASE, params={"tag": "python"}, headers=headers)
++        assert resp.json()["total"] == 0
++
++    async def test_empty_tag_filter_422(self, client, headers):
++        resp = await client.get(BASE, params={"tag": "  "}, headers=headers)
++        assert resp.status_code == 422
++
++    async def test_q_matches_title_and_notes_case_insensitively(self, client, headers):
++        by_title = (
++            await _create(client, headers, url="https://a.com/1", title="Hello World")
++        ).json()
++        by_notes = (
++            await _create(
++                client, headers, url="https://a.com/2", title="x", notes="say HELLO"
++            )
++        ).json()
++        await _create(client, headers, url="https://a.com/3", title="nope")
++        resp = await client.get(BASE, params={"q": "hello"}, headers=headers)
++        assert {i["id"] for i in resp.json()["items"]} == {
++            by_title["id"],
++            by_notes["id"],
++        }
++
++    async def test_q_ignores_case_for_non_ascii_text(self, client, headers):
++        umlaut = (
++            await _create(client, headers, url="https://a.com/1", title="ÜBER Reise")
++        ).json()
++        await _create(client, headers, url="https://a.com/2", title="other")
++        resp = await client.get(BASE, params={"q": "über"}, headers=headers)
++        body = resp.json()
++        assert [i["id"] for i in body["items"]] == [umlaut["id"]]
++        assert body["total"] == 1
++
++    async def test_q_does_not_fold_sharp_s_into_ss(self, client, headers):
++        await _create(client, headers, url="https://a.com/1", title="Straße")
++        resp = await client.get(BASE, params={"q": "strasse"}, headers=headers)
++        assert resp.json()["total"] == 0
++        resp = await client.get(BASE, params={"q": "straße"}, headers=headers)
++        assert resp.json()["total"] == 1
++
++    async def test_q_total_and_pagination_with_text_match(self, client, headers):
++        for n in range(3):
++            await _create(client, headers, url=f"https://a.com/{n}", title=f"match {n}")
++        await _create(client, headers, url="https://a.com/x", title="miss")
++        resp = await client.get(
++            BASE, params={"q": "MATCH", "skip": 1, "limit": 1}, headers=headers
++        )
++        body = resp.json()
++        assert body["total"] == 3
++        assert len(body["items"]) == 1
++        assert body["items"][0]["title"] == "match 1"
++
++    async def test_q_is_literal(self, client, headers):
++        pct = (
++            await _create(client, headers, url="https://a.com/1", title="100% sure")
++        ).json()
++        await _create(client, headers, url="https://a.com/2", title="1000 sure")
++        under = (
++            await _create(client, headers, url="https://a.com/3", title="a_b")
++        ).json()
++        await _create(client, headers, url="https://a.com/4", title="axb")
++
++        resp = await client.get(BASE, params={"q": "100%"}, headers=headers)
++        assert [i["id"] for i in resp.json()["items"]] == [pct["id"]]
++
++        resp = await client.get(BASE, params={"q": "a_b"}, headers=headers)
++        assert [i["id"] for i in resp.json()["items"]] == [under["id"]]
++
++    async def test_q_backslash_is_literal(self, client, headers):
++        bs = (
++            await _create(client, headers, url="https://a.com/1", title="a\\b")
++        ).json()
++        await _create(client, headers, url="https://a.com/2", title="ab")
++        resp = await client.get(BASE, params={"q": "a\\b"}, headers=headers)
++        assert [i["id"] for i in resp.json()["items"]] == [bs["id"]]
++
++    async def test_filters_combine_and_total_respects_them(self, client, headers):
++        target = (
++            await _create(
++                client,
++                headers,
++                url="https://a.com/1",
++                title="rust guide",
++                tags=["rust"],
++            )
++        ).json()
++        await _create(client, headers, url="https://a.com/2", title="rust guide")
++        await _create(
++            client, headers, url="https://a.com/3", title="go guide", tags=["rust"]
++        )
++        resp = await client.get(
++            BASE, params={"q": "RUST", "tag": "rust", "limit": 1}, headers=headers
++        )
++        data = resp.json()
++        assert data["total"] == 1
++        assert [i["id"] for i in data["items"]] == [target["id"]]
++
++
++class TestUpdate:
++    async def test_partial_update_changes_only_sent_fields(self, client, headers):
++        created = (await _create(client, headers, notes="keep", tags=["a"])).json()
++        resp = await client.patch(
++            f"{BASE}/{created['id']}", json={"title": "New"}, headers=headers
++        )
++        assert resp.status_code == 200
++        data = resp.json()
++        assert data["title"] == "New"
++        assert data["url"] == created["url"]
++        assert data["notes"] == "keep"
++        assert data["tags"] == ["a"]
++        assert data["id"] == created["id"]
++        assert data["created_at"] == created["created_at"]
++
++    async def test_empty_body_returns_bookmark(self, client, headers):
++        created = (await _create(client, headers)).json()
++        resp = await client.patch(f"{BASE}/{created['id']}", json={}, headers=headers)
++        assert resp.status_code == 200
++        assert resp.json()["title"] == created["title"]
++
++    async def test_null_notes_clears_them(self, client, headers):
++        created = (await _create(client, headers, notes="gone soon")).json()
++        resp = await client.patch(
++            f"{BASE}/{created['id']}", json={"notes": None}, headers=headers
++        )
++        assert resp.status_code == 200
++        assert resp.json()["notes"] is None
++
++    async def test_tags_replaced(self, client, headers):
++        created = (await _create(client, headers, tags=["a", "b"])).json()
++        resp = await client.patch(
++            f"{BASE}/{created['id']}", json={"tags": ["B", "c", "a"]}, headers=headers
++        )
++        assert resp.json()["tags"] == ["b", "c", "a"]
++        read = await client.get(f"{BASE}/{created['id']}", headers=headers)
++        assert read.json()["tags"] == ["b", "c", "a"]
++
++    async def test_empty_tags_clears(self, client, headers):
++        created = (await _create(client, headers, tags=["a"])).json()
++        resp = await client.patch(
++            f"{BASE}/{created['id']}", json={"tags": []}, headers=headers
++        )
++        assert resp.json()["tags"] == []
++
++    async def test_archive_and_unarchive(self, client, headers):
++        created = (await _create(client, headers)).json()
++        resp = await client.patch(
++            f"{BASE}/{created['id']}", json={"is_archived": True}, headers=headers
++        )
++        assert resp.json()["is_archived"] is True
++        resp = await client.patch(
++            f"{BASE}/{created['id']}", json={"is_archived": False}, headers=headers
++        )
++        assert resp.json()["is_archived"] is False
++
++    async def test_url_change_is_normalised_for_duplicates_only(self, client, headers):
++        created = (await _create(client, headers)).json()
++        resp = await client.patch(
++            f"{BASE}/{created['id']}",
++            json={"url": "  https://Other.com/X  "},
++            headers=headers,
++        )
++        assert resp.json()["url"] == "https://Other.com/X"
++
++    @pytest.mark.parametrize("field", ["url", "title", "tags", "is_archived"])
++    async def test_null_for_non_nullable_field_422(self, client, headers, field):
++        created = (await _create(client, headers)).json()
++        resp = await client.patch(
++            f"{BASE}/{created['id']}", json={field: None}, headers=headers
++        )
++        assert resp.status_code == 422
++
++    @pytest.mark.parametrize(
++        "body",
++        [
++            {"url": "ftp://x.com"},
++            {"title": ""},
++            {"title": "x" * 201},
++            {"notes": "x" * 2001},
++            {"tags": ["x" * 31]},
++            {"tags": [f"t{i}" for i in range(11)]},
++        ],
++    )
++    async def test_invalid_patch_422(self, client, headers, body):
++        created = (await _create(client, headers)).json()
++        resp = await client.patch(f"{BASE}/{created['id']}", json=body, headers=headers)
++        assert resp.status_code == 422
++
++    async def test_other_users_bookmark_is_404(self, client, headers, other_headers):
++        bid = (await _create(client, headers)).json()["id"]
++        resp = await client.patch(
++            f"{BASE}/{bid}", json={"title": "hax"}, headers=other_headers
++        )
++        assert resp.status_code == 404
++        read = await client.get(f"{BASE}/{bid}", headers=headers)
++        assert read.json()["title"] == "A page"
++
++
++class TestDelete:
++    async def test_delete_returns_204_and_removes(self, client, headers):
++        bid = (await _create(client, headers, tags=["a"])).json()["id"]
++        resp = await client.delete(f"{BASE}/{bid}", headers=headers)
++        assert resp.status_code == 204
++        assert resp.content == b""
++        assert (await client.get(f"{BASE}/{bid}", headers=headers)).status_code == 404
++        assert (await client.get(f"{BASE}/tags", headers=headers)).json() == []
++
++    async def test_delete_frees_url_for_reuse(self, client, headers):
++        bid = (await _create(client, headers)).json()["id"]
++        await client.delete(f"{BASE}/{bid}", headers=headers)
++        assert (await _create(client, headers)).status_code == 201
++
++    async def test_other_users_bookmark_is_404_and_kept(
++        self, client, headers, other_headers
++    ):
++        bid = (await _create(client, headers)).json()["id"]
++        resp = await client.delete(f"{BASE}/{bid}", headers=other_headers)
++        assert resp.status_code == 404
++        assert (await client.get(f"{BASE}/{bid}", headers=headers)).status_code == 200
++
++    async def test_delete_unknown_is_404(self, client, headers):
++        resp = await client.delete(f"{BASE}/{uuid.uuid4()}", headers=headers)
++        assert resp.status_code == 404
++
++
++class TestTagCounts:
++    async def test_counts_exclude_archived_and_sort(self, client, headers):
++        await _create(client, headers, url="https://a.com/1", tags=["python", "web"])
++        await _create(client, headers, url="https://a.com/2", tags=["python"])
++        await _create(client, headers, url="https://a.com/3", tags=["go", "web"])
++        await _create(client, headers, url="https://a.com/4", tags=["zig"])
++        arch = (
++            await _create(
++                client, headers, url="https://a.com/5", tags=["python", "rust"]
++            )
++        ).json()
++        await client.patch(
++            f"{BASE}/{arch['id']}", json={"is_archived": True}, headers=headers
++        )
++
++        resp = await client.get(f"{BASE}/tags", headers=headers)
++        assert resp.status_code == 200
++        assert resp.json() == [
++            {"tag": "python", "count": 2},
++            {"tag": "web", "count": 2},
++            {"tag": "go", "count": 1},
++            {"tag": "zig", "count": 1},
++        ]
++
++    async def test_counts_are_per_user(self, client, headers, other_headers):
++        await _create(client, other_headers, tags=["shared"])
++        assert (await client.get(f"{BASE}/tags", headers=headers)).json() == []
++
++    async def test_tags_route_is_not_read_as_id(self, client, headers):
++        resp = await client.get(f"{BASE}/tags", headers=headers)
++        assert resp.status_code == 200
++        assert isinstance(resp.json(), list)
+diff --git a/tests/integration/test_bookmark_migrations.py b/tests/integration/test_bookmark_migrations.py
+new file mode 100644
+index 0000000..357305f
+--- /dev/null
++++ b/tests/integration/test_bookmark_migrations.py
+@@ -0,0 +1,129 @@
++import os
++import sqlite3
++import subprocess
++import sys
++import uuid
++from pathlib import Path
++
++import httpx
++from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
++
++from src.db.session import get_db
++from src.main import app
++
++ROOT = Path(__file__).resolve().parents[2]
++
++
++def _alembic(db_url: str, *args: str) -> subprocess.CompletedProcess[str]:
++    env = {**os.environ, "DATABASE_URL": db_url}
++    return subprocess.run(
++        [sys.executable, "-m", "alembic", *args],
++        cwd=ROOT,
++        env=env,
++        capture_output=True,
++        text=True,
++        timeout=120,
++    )
++
++
++def _tables(db_path: Path) -> set[str]:
++    with sqlite3.connect(db_path) as conn:
++        rows = conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
++        return {name for (name,) in rows}
++
++
++def test_upgrade_head_creates_bookmark_tables_matching_models(tmp_path: Path):
++    db_path = tmp_path / "migrated.db"
++    db_url = f"sqlite+aiosqlite:///{db_path}"
++
++    upgrade = _alembic(db_url, "upgrade", "head")
++    assert upgrade.returncode == 0, upgrade.stderr
++    assert {"users", "bookmarks", "bookmark_tags"} <= _tables(db_path)
++
++    check = _alembic(db_url, "check")
++    assert check.returncode == 0, check.stdout + check.stderr
++
++
++def test_downgrade_and_upgrade_round_trip(tmp_path: Path):
++    db_path = tmp_path / "roundtrip.db"
++    db_url = f"sqlite+aiosqlite:///{db_path}"
++
++    assert _alembic(db_url, "upgrade", "head").returncode == 0
++    down = _alembic(db_url, "downgrade", "0001")
++    assert down.returncode == 0, down.stderr
++    assert "bookmarks" not in _tables(db_path)
++    assert "users" in _tables(db_path)
++
++    up = _alembic(db_url, "upgrade", "head")
++    assert up.returncode == 0, up.stderr
++    assert "bookmarks" in _tables(db_path)
++
++
++async def test_endpoints_work_on_migrated_database(tmp_path: Path):
++    """The API runs against a schema built by `alembic upgrade head`, not create_all."""
++    db_path = tmp_path / "api.db"
++    db_url = f"sqlite+aiosqlite:///{db_path}"
++    assert _alembic(db_url, "upgrade", "head").returncode == 0
++
++    engine = create_async_engine(db_url)
++    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
++
++    async def override_get_db():
++        async with maker() as session:
++            yield session
++
++    app.dependency_overrides[get_db] = override_get_db
++    try:
++        transport = httpx.ASGITransport(app=app)
++        async with httpx.AsyncClient(
++            transport=transport, base_url="http://test"
++        ) as client:
++            email = f"migr-{uuid.uuid4().hex}@example.com"
++            reg = await client.post(
++                "/api/v1/auth/register", json={"email": email, "password": "ValidPass1"}
++            )
++            assert reg.status_code == 201, reg.text
++            login = await client.post(
++                "/api/v1/auth/login", json={"email": email, "password": "ValidPass1"}
++            )
++            headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
++
++            created = await client.post(
++                "/api/v1/bookmarks",
++                json={
++                    "url": "https://example.com/a/",
++                    "title": "A",
++                    "tags": ["Py", "web"],
++                },
++                headers=headers,
++            )
++            assert created.status_code == 201, created.text
++            bid = created.json()["id"]
++
++            dup = await client.post(
++                "/api/v1/bookmarks",
++                json={"url": "HTTPS://example.com/a", "title": "B"},
++                headers=headers,
++            )
++            assert dup.status_code == 409
++
++            listing = await client.get(
++                "/api/v1/bookmarks", params={"tag": "py"}, headers=headers
++            )
++            assert listing.json()["total"] == 1
++
++            patched = await client.patch(
++                f"/api/v1/bookmarks/{bid}",
++                json={"is_archived": True, "notes": "n"},
++                headers=headers,
++            )
++            assert patched.json()["is_archived"] is True
++
++            counts = await client.get("/api/v1/bookmarks/tags", headers=headers)
++            assert counts.json() == []
++
++            deleted = await client.delete(f"/api/v1/bookmarks/{bid}", headers=headers)
++            assert deleted.status_code == 204
++    finally:
++        app.dependency_overrides.clear()
++        await engine.dispose()
+diff --git a/tests/unit/test_bookmark_rules.py b/tests/unit/test_bookmark_rules.py
+new file mode 100644
+index 0000000..ce15e28
+--- /dev/null
++++ b/tests/unit/test_bookmark_rules.py
+@@ -0,0 +1,103 @@
++import pytest
++
++from src.core.bookmark_rules import (
++    normalise_tag,
++    normalise_tags,
++    normalise_url,
++    url_key,
++    validate_url,
++)
++
++
++class TestValidateUrl:
++    def test_strips_surrounding_whitespace_only(self):
++        assert validate_url("  https://Example.com/Path?Q=1#frag  ") == (
++            "https://Example.com/Path?Q=1#frag"
++        )
++
++    @pytest.mark.parametrize(
++        "url",
++        [
++            "ftp://example.com",
++            "mailto:someone@example.com",
++            "example.com",
++            "https://",
++            "https://exa mple.com",
++            "https://example.com:notaport",
++            "http://[::1",
++        ],
++    )
++    def test_rejects_invalid(self, url):
++        with pytest.raises(ValueError):
++            validate_url(url)
++
++    def test_rejects_too_long(self):
++        with pytest.raises(ValueError):
++            validate_url("https://example.com/" + "a" * 2048)
++
++    def test_accepts_exactly_2048(self):
++        url = "https://example.com/" + "a" * (2048 - len("https://example.com/"))
++        assert len(validate_url(url)) == 2048
++
++
++class TestNormaliseUrl:
++    @pytest.mark.parametrize(
++        "left, right",
++        [
++            ("HTTPS://Example.COM/a", "https://example.com/a"),
++            ("https://example.com/a#one", "https://example.com/a#two"),
++            ("https://example.com/a/", "https://example.com/a"),
++            ("https://example.com/", "https://example.com"),
++        ],
++    )
++    def test_equivalent_urls(self, left, right):
++        assert url_key(left) == url_key(right)
++
++    @pytest.mark.parametrize(
++        "left, right",
++        [
++            ("https://example.com/Abc", "https://example.com/abc"),
++            ("https://example.com/a?x=1", "https://example.com/a?X=1"),
++            ("https://example.com/a", "http://example.com/a"),
++            ("https://example.com/a", "https://example.com/a/b"),
++            ("https://example.com/a?q=1", "https://example.com/a"),
++            ("https://example.com/a//", "https://example.com/a/"),
++            ("https://user:Pass@example.com/", "https://user:pass@example.com/"),
++        ],
++    )
++    def test_distinct_urls(self, left, right):
++        assert url_key(left) != url_key(right)
++
++    def test_drops_fragment_and_trailing_slash_from_normalised_form(self):
++        assert normalise_url("HTTPS://Ex.com/a/#x") == "https://ex.com/a"
++
++    def test_key_is_fixed_size(self):
++        assert len(url_key("https://example.com/" + "a" * 2000)) == 64
++
++
++class TestNormaliseTags:
++    def test_trims_and_lowercases(self):
++        assert normalise_tag("  Python ") == "python"
++
++    @pytest.mark.parametrize("raw", ["", "   ", "x" * 31])
++    def test_tag_length_rules(self, raw):
++        with pytest.raises(ValueError):
++            normalise_tag(raw)
++
++    def test_tag_of_30_is_allowed(self):
++        assert normalise_tag("x" * 30) == "x" * 30
++
++    def test_repeats_dropped_keeping_first(self):
++        assert normalise_tags(["b", "A", " a ", "c", "B"]) == ["b", "a", "c"]
++
++    def test_ten_distinct_tags_allowed(self):
++        tags = [f"t{i}" for i in range(10)]
++        assert normalise_tags(tags) == tags
++
++    def test_eleven_distinct_tags_rejected(self):
++        with pytest.raises(ValueError):
++            normalise_tags([f"t{i}" for i in range(11)])
++
++    def test_repeats_do_not_count_towards_limit(self):
++        tags = [f"t{i}" for i in range(10)] + ["t0", "T1"]
++        assert normalise_tags(tags) == [f"t{i}" for i in range(10)]
