@@ -1,6 +1,6 @@
 # Experiment: haiku-vs-sonnet (pre-registration)
 
-**Status: stopped after the trial, because there was no gap for VibeOps to close. See [TRIAL.md](TRIAL.md).** A smaller [Haiku-only experiment](#haiku-only-experiment-planned-2026-12-23-before-any-of-its-runs) follows it. The rest of this page is the plan, written before any candidate run. Later changes are listed under [Changes](#changes), with the date and the reason.
+**Status: stopped after the trial, because there was no gap for VibeOps to close. See [TRIAL.md](TRIAL.md).** A smaller [Haiku-only experiment](#haiku-only-experiment-planned-2026-12-23-before-any-of-its-runs) followed it: **VibeOps did not improve Haiku**, with two limits that matter. See [HAIKU-VIBEOPS.md](HAIKU-VIBEOPS.md). The rest of this page is the plan, written before any candidate run. Later changes are listed under [Changes](#changes), with the date and the reason.
 
 ## Question
 
@@ -168,3 +168,5 @@ The runner was started with `gradflo new` (gradflo `07b0e06`, `classification` t
 **2026-12-23, how "said it was done" is counted, after 4 of the 36 runs (one of them arm 3).** The first arm 3 run ended without a status line, because the `proceed` message does not ask for one. Counting that as "did not say done" would flatter VibeOps. So the last `STATUS` line given in any message of a run counts, for every arm.
 
 **2026-12-23, hidden tests that assume a type of id, found after 6 of the 36 runs.** The tasks never say what an id looks like, but a few hidden tests need text or UUID ids, so a correct solution with whole-number ids fails them. The first two arm 3 runs that failed (`b1-arm3-rooms_v2`, `b1-arm3-expenses_v2`) failed only for this. As planned, the hidden tests stay as they are and the result is reported both ways. `runner/any_id.py` scores every run of every arm a second time with the same tests, changed only to accept any type of id. The second version is the fairer one, and the report will say so. It changes no result of the harder trial.
+
+**2026-12-23, found after the last of the 36 runs: the approval stop never happened.** All 12 arm 3 runs built the feature in the first message, because the working notes in `prompts/common.md` say "Implement the whole feature". The results stand, but they are not about VibeOps with its stop after the spec.
