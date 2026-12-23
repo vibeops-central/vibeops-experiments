@@ -66,3 +66,20 @@ The VibeOps checks sent work back in 2 of the 12 runs (never in the baseline).
 ## The loop ends here
 
 $31.93 of the $40 is spent. Another change needs about $17 (screen and decision), so the money rule stops the loop after one change. No change was kept, so the held-out tasks stay unused, as planned.
+
+## v2: link every sentence of the request to a passing test, and check it
+
+**Written before any run of it.** Natu approved about $17 more for this first test on 2026-12-23, after seeing v1's result. It starts from the current rules (`v0`), not from v1. Confirmation runs and the final test are not approved.
+
+- **Rule** (step 6 in `AGENTS.md`): quote every sentence of the request in `specs/[feature]-request.md` and name the passing tests that prove it.
+- **Check** (`rules/v2/check.py`): compares those quotes with the real request, and the named tests with the ones that passed. What is missing goes back to the agent with the other VibeOps failures, up to 3 times as before. It sees the request and the agent's own tests, never the hidden tests.
+
+**Reason:** v1 asked for this as advice, and no practice run showed Haiku doing it. One of them left out fields the request lists.
+
+**What the check can't do:** tell whether a named test really proves the sentence, or whether "no rule" is an honest answer.
+
+**Decided beforehand:**
+
+- Same steps and limits as v1: 3 practice runs (dropped if 2 or more crash, time out or never pass the checks), then 12 decision runs against the same baseline. It goes on only with at least 9 of 12 working and at most 6 false claims, on the planned tests; and if the count without the 3 unfair tests disagrees, it is dropped.
+- Spending stops at $48.93 in total ($31.93 plus $17). If the money ends before all 12 runs, the missing ones are reported as not run. The change passes only if 9 already work, and is dropped only if 9 can no longer be reached. Otherwise the result is "undecided".
+- The baseline ran some hours earlier, not mixed with these runs.

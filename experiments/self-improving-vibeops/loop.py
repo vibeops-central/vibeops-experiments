@@ -6,6 +6,7 @@
 
 VERSION is a folder in rules/, or "none" for Haiku alone. FIRST and LAST number the runs per task.
 """
+import importlib.util
 import json
 import random
 import shutil
@@ -26,7 +27,7 @@ TASKS = {"tune": ["bookmarks_v2", "rooms_v2", "expenses_v2"],
          "heldout": ["subscriptions", "boards", "rosters"]}
 RUNS = HERE / "runs"
 EXCLUDED = json.loads((HERE / "tasks/decide/excluded.json").read_text())
-CAP = {"loop": 40.0, "heldout": 20.0}
+CAP = {"loop": 48.93, "heldout": 20.0}  # 40, then 17 on top of the 31.93 spent, approved for change 2
 c.WORK = Path("/srv/candidates-loop")
 import run  # noqa: E402
 import score  # noqa: E402
@@ -55,6 +56,25 @@ def rules_folder(version: str) -> Path:
 plain_checkout = workspace.checkout
 
 
+def add_check(path: Path) -> None:
+    """Run a version's own check after the usual VibeOps checks."""
+    spec = importlib.util.spec_from_file_location("extra_check", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    usual = run.gates.check
+
+    def check(root: Path):
+        _, report, results = usual(root)
+        task = root.name.rsplit("-", 2)[1]
+        name, problem = module.check(root, (c.TASKS / task / "task.md").read_text())
+        results[name] = not problem
+        if problem:
+            report = "\n\n".join(filter(None, [report, f"### {name}: FAILED\n{problem}"]))
+        return all(results.values()), report, results
+
+    run.gates.check = check
+
+
 def records() -> list[dict]:
     return [json.loads(p.read_text()) | {"stage": p.parent.parent.name}
             for p in sorted(RUNS.glob("*/*/run.json"))]
@@ -72,6 +92,9 @@ def go(stage: str, group: str, version: str, first: int, last: int, workers: int
     if version != "none":
         c.PROMPTS = HERE / "prompts"  # these leave room for the stop after the spec
         built = rules_folder(version)
+        extra = HERE / "rules" / version / "check.py"
+        if extra.exists():
+            add_check(extra)
         workspace.checkout = lambda commit: built if commit == c.VIBEOPS_COMMIT else plain_checkout(commit)
     purse = "heldout" if group == "heldout" else "loop"
     before = [r for r in records() if (r["stage"].startswith("final")) == (purse == "heldout")]
