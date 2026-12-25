@@ -1,0 +1,141 @@
+diff --git a/gradflo/tools_server.py b/gradflo/tools_server.py
+index 6d26cfe..0c7d47a 100644
+--- a/gradflo/tools_server.py
++++ b/gradflo/tools_server.py
+@@ -186,6 +186,28 @@ class Reference:
+     about: str | None = None
+     problem: str | None = None
+     checked: list[str] = field(default_factory=list)
++    # One entry per test row: True when no training row has the same inputs and answer.
++    unseen: np.ndarray | None = None
++
++
++def row_key(values: Any) -> tuple:
++    """A hashable key for one row, so that equal values (and missing ones) compare equal."""
++    out = []
++    for v in values:
++        if pd.api.types.is_scalar(v) and pd.isna(v):
++            out.append(None)
++        else:
++            out.append(v.item() if isinstance(v, np.generic) else v)
++    return tuple(out)
++
++
++def unseen_rows(X_train: pd.DataFrame, y_train: Any, X_test: pd.DataFrame, y_test: Any) -> np.ndarray:
++    """True for each test row whose inputs and answer are not those of any training row."""
++    trained = {row_key(list(x) + [y]) for x, y in
++               zip(X_train.itertuples(index=False, name=None), np.asarray(y_train))}
++    return np.array([row_key(list(x) + [y]) not in trained for x, y in
++                     zip(X_test.itertuples(index=False, name=None), np.asarray(y_test))],
++                    dtype=bool)
+ 
+ 
+ def about_the_data(doc: str | None) -> str | None:
+@@ -228,7 +250,8 @@ def load_reference(script: Path, run: Any, columns: list[str]) -> Reference:
+              names if isinstance(names, dict) else {})
+     return Reference(X_train.reset_index(drop=True), X_test.reset_index(drop=True),
+                      np.asarray(y_test), getattr(y_train, "name", None),
+-                     {k: str(v) for k, v in names.items()} or None, about_the_data(module.__doc__))
++                     {k: str(v) for k, v in names.items()} or None, about_the_data(module.__doc__),
++                     unseen=unseen_rows(X_train, y_train, X_test, y_test))
+ 
+ 
+ def recompute(name: str, y: np.ndarray, predicted: np.ndarray, proba: np.ndarray | None):
+@@ -520,7 +543,7 @@ class ModelTool:
+ 
+     def learn(self) -> None:
+         self.joint = None
+-        self.cut = self.coverage = None
++        self.cut = self.coverage = self.no_range = None
+         ref = self.reference
+         if ref.problem:
+             self.no_range = f"There is no uncertainty range, because {ref.problem}."
+@@ -529,6 +552,8 @@ class ModelTool:
+             column.learn(ref.X_train[column.name])
+         self.joint = Joint(ref.X_train, self.columns)
+ 
++        # Only test rows the training data did not contain say how wrong the model is on new rows.
++        unseen = np.asarray(ref.unseen, dtype=bool)
+         predicted, proba = self.score(ref.X_test)
+         if self.task == "regression":
+             scores = np.abs(ref.y_test.astype(float) - predicted.astype(float))
+@@ -540,11 +565,15 @@ class ModelTool:
+             self.no_range = ("There is no uncertainty range: the model gives no probabilities "
+                              "and is not a scikit-learn style regressor.")
+             return
++        scores, lowest = scores[unseen], lowest[unseen]
+         self.cut = conformal_quantile(scores)
+         self.coverage = halves_coverage(scores, lowest)
+         if self.cut is None:
++            left_out = int(np.sum(~unseen))
+             self.no_range = (f"There is no uncertainty range: {len(scores)} held-out rows are "
+-                             f"too few for {LEVEL:.0%}.")
++                             f"too few for {LEVEL:.0%}."
++                             + (f" {left_out} test rows were also training rows." if left_out
++                                else ""))
+ 
+     def frame(self, rows: list[dict]) -> pd.DataFrame:
+         X = pd.DataFrame(rows, columns=self.names)
+@@ -636,7 +665,7 @@ class ModelTool:
+                 "measured_coverage": round(self.coverage, 3) if self.coverage else None,
+                 "measured_how": "500 random splits of the held-out rows, calibrating on one half "
+                                 "and counting on the other",
+-                "held_out_rows": len(ref.y_test),
++                "held_out_rows": int(np.sum(np.asarray(ref.unseen, dtype=bool))),
+                 "means": "Over many cases like the training data, about this share of true values "
+                          "fall in the range. It is not a promise about any one case, and it is "
+                          "withheld when an input is unlike the training data."}
+diff --git a/tests/test_tools_server.py b/tests/test_tools_server.py
+index 5423306..37d6e79 100644
+--- a/tests/test_tools_server.py
++++ b/tests/test_tools_server.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import copy
+ import hashlib
+ import io
+ import json
+@@ -563,3 +564,41 @@ def test_startup_problems_are_one_line_on_stderr(tmp_path):
+                            "--project", str(tmp_path)], capture_output=True, text=True)
+     assert done.returncode == 2 and done.stdout == ""
+     assert done.stderr.strip().splitlines()[-1].startswith("gradflo: '/tmp/model' is not a run ID")
++
++
++def test_test_rows_that_are_training_rows_are_not_unseen(tmp_path):
++    # The test rows 100 to 149 are also training rows; only 150 to 199 are new.
++    ref = script_with(tmp_path, "load_data = lambda: (X[:150], X[100:], y[:150], y[100:])\n")
++    assert ref.unseen.dtype == bool and len(ref.unseen) == 100
++    assert list(ref.unseen) == [False] * 50 + [True] * 50
++
++
++def test_an_answer_alone_that_differs_makes_a_row_unseen(tmp_path):
++    body = ("y_flipped = y[100:].copy(); y_flipped.iloc[0] = 1 - y_flipped.iloc[0]\n"
++            "load_data = lambda: (X[:150], X[100:], y[:150], y_flipped)\n")
++    ref = script_with(tmp_path, body)
++    assert list(ref.unseen[:2]) == [True, False]
++
++
++def test_only_unseen_rows_set_the_range_and_count_as_held_out(deliveries):
++    tool = copy.copy(deliveries)
++    tool.reference = copy.copy(deliveries.reference)
++    seen = np.ones(len(tool.reference.y_test), dtype=bool)
++    tool.reference.unseen = np.zeros(len(seen), dtype=bool)
++    tool.reference.unseen[:5] = True
++    tool.learn()
++    assert tool.cut is None
++    described = tool.describe()
++    assert described["uncertainty"]["available"] is False
++    assert "5 held-out rows" in described["uncertainty"]["reason"]
++    assert "155 test rows were also training rows." in described["uncertainty"]["reason"]
++
++    tool.reference.unseen = np.ones(len(seen), dtype=bool)
++    tool.learn()
++    assert tool.cut is not None
++    assert tool.describe()["uncertainty"]["held_out_rows"] == len(seen)
++    tool.reference.unseen = np.zeros(len(seen), dtype=bool)
++    tool.reference.unseen[:20] = True
++    tool.learn()
++    assert tool.cut is not None and tool.no_range is None
++    assert tool.describe()["uncertainty"]["held_out_rows"] == 20

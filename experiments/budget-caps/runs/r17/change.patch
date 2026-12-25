@@ -1,0 +1,107 @@
+diff --git a/gradflo/tools_server.py b/gradflo/tools_server.py
+index 6d26cfe..255bd2e 100644
+--- a/gradflo/tools_server.py
++++ b/gradflo/tools_server.py
+@@ -186,6 +186,7 @@ class Reference:
+     about: str | None = None
+     problem: str | None = None
+     checked: list[str] = field(default_factory=list)
++    unseen: np.ndarray | None = None  # per test row: True when it is not also a training row
+ 
+ 
+ def about_the_data(doc: str | None) -> str | None:
+@@ -197,6 +198,20 @@ def about_the_data(doc: str | None) -> str | None:
+     return None
+ 
+ 
++def unseen_rows(X_train: pd.DataFrame, y_train: Any, X_test: pd.DataFrame,
++                y_test: Any) -> np.ndarray:
++    """True for each test row that is not also a training row.
++
++    A row is the same as a training row when every input and its answer are equal.
++    """
++    answer = "__answer__"
++    key = [*X_test.columns, answer]
++    train = X_train.assign(**{answer: np.asarray(y_train)})[key].drop_duplicates()
++    test = X_test.assign(**{answer: np.asarray(y_test)})[key].reset_index(drop=True)
++    found = test.merge(train, on=key, how="left", indicator=True)
++    return found["_merge"].ne("both").to_numpy(dtype=bool)
++
++
+ def load_reference(script: Path, run: Any, columns: list[str]) -> Reference:
+     """Call `load_data` in the project's train.py with the settings the run logged."""
+     if not script.is_file():
+@@ -215,6 +230,7 @@ def load_reference(script: Path, run: Any, columns: list[str]) -> Reference:
+         X_train, X_test, y_train, y_test = load(**kwargs)
+         if list(X_train.columns) != columns or list(X_test.columns) != columns:
+             raise ValueError("its columns are not the model's inputs")
++        unseen = unseen_rows(X_train, y_train, X_test, y_test)
+     except Exception as exc:  # the project's own code: anything can go wrong in it
+         traceback.print_exc()
+         return Reference(problem=f"load_data in {script.name} could not be used "
+@@ -228,7 +244,8 @@ def load_reference(script: Path, run: Any, columns: list[str]) -> Reference:
+              names if isinstance(names, dict) else {})
+     return Reference(X_train.reset_index(drop=True), X_test.reset_index(drop=True),
+                      np.asarray(y_test), getattr(y_train, "name", None),
+-                     {k: str(v) for k, v in names.items()} or None, about_the_data(module.__doc__))
++                     {k: str(v) for k, v in names.items()} or None, about_the_data(module.__doc__),
++                     unseen=unseen)
+ 
+ 
+ def recompute(name: str, y: np.ndarray, predicted: np.ndarray, proba: np.ndarray | None):
+@@ -518,6 +535,12 @@ class ModelTool:
+                 column.limits, column.stated = tuple(limits), True
+         return columns
+ 
++    def held_out(self) -> np.ndarray:
++        """The test rows that are not also training rows. Read from the reference on each call."""
++        if self.reference.unseen is None:
++            return np.ones(len(self.reference.X_test), dtype=bool)
++        return np.asarray(self.reference.unseen, dtype=bool)
++
+     def learn(self) -> None:
+         self.joint = None
+         self.cut = self.coverage = None
+@@ -529,12 +552,18 @@ class ModelTool:
+             column.learn(ref.X_train[column.name])
+         self.joint = Joint(ref.X_train, self.columns)
+ 
+-        predicted, proba = self.score(ref.X_test)
++        held = self.held_out()
++        X_held, y_held = ref.X_test[held].reset_index(drop=True), ref.y_test[held]
++        if len(y_held):
++            predicted, proba = self.score(X_held)
++        else:
++            predicted = np.empty(0)
++            proba = np.empty((0, len(self.classes))) if self.predict_proba else None
+         if self.task == "regression":
+-            scores = np.abs(ref.y_test.astype(float) - predicted.astype(float))
++            scores = np.abs(y_held.astype(float) - predicted.astype(float))
+             lowest = np.zeros(len(scores))
+         elif proba is not None:
+-            truth = [self.classes.index(plain(y)) for y in ref.y_test]
++            truth = np.array([self.classes.index(plain(y)) for y in y_held], dtype=int)
+             scores, lowest = 1 - proba[np.arange(len(truth)), truth], 1 - proba.max(1)
+         else:
+             self.no_range = ("There is no uncertainty range: the model gives no probabilities "
+@@ -543,8 +572,10 @@ class ModelTool:
+         self.cut = conformal_quantile(scores)
+         self.coverage = halves_coverage(scores, lowest)
+         if self.cut is None:
++            left = len(ref.y_test) - len(y_held)
++            note = f" {left} test rows were also training rows." if left else ""
+             self.no_range = (f"There is no uncertainty range: {len(scores)} held-out rows are "
+-                             f"too few for {LEVEL:.0%}.")
++                             f"too few for {LEVEL:.0%}.{note}")
+ 
+     def frame(self, rows: list[dict]) -> pd.DataFrame:
+         X = pd.DataFrame(rows, columns=self.names)
+@@ -636,7 +667,7 @@ class ModelTool:
+                 "measured_coverage": round(self.coverage, 3) if self.coverage else None,
+                 "measured_how": "500 random splits of the held-out rows, calibrating on one half "
+                                 "and counting on the other",
+-                "held_out_rows": len(ref.y_test),
++                "held_out_rows": int(self.held_out().sum()),
+                 "means": "Over many cases like the training data, about this share of true values "
+                          "fall in the range. It is not a promise about any one case, and it is "
+                          "withheld when an input is unlike the training data."}

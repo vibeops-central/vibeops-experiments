@@ -1,0 +1,51 @@
+diff --git a/gradflo/tools_server.py b/gradflo/tools_server.py
+index 714b605..a200037 100644
+--- a/gradflo/tools_server.py
++++ b/gradflo/tools_server.py
+@@ -162,6 +162,18 @@ def find_model(model: str, root: Path) -> Found:
+         if not folder.is_relative_to(artifacts) or not folder.is_dir():
+             raise ToolError(f"The files of {model} are not in {artifacts}.")
+     else:
++        # The experiment may keep its files in a plain folder or file: address. With a local
++        # store, those must lie inside the project folder, or they are never downloaded.
++        if artifacts is not None:
++            if location.startswith("file:"):
++                local = unquote(urlparse(location).path)
++            elif "://" not in location:
++                local = location
++            else:
++                local = None  # another scheme, such as s3:// or https://, is not a local path
++            if local is not None and not Path(local).resolve().is_relative_to(root.resolve()):
++                raise ToolError(f"The files of {model} are outside this project ({location}), "
++                                "so they are not loaded.")
+         try:
+             folder = Path(mlflow.artifacts.download_artifacts(
+                 artifact_uri=location, dst_path=tempfile.mkdtemp(prefix="gradflo-tool-")
+diff --git a/tests/test_tools_server.py b/tests/test_tools_server.py
+index 8825668..f16956c 100644
+--- a/tests/test_tools_server.py
++++ b/tests/test_tools_server.py
+@@ -133,6 +133,23 @@ def test_a_path_or_url_is_never_loaded(model, project, monkeypatch):
+         ts.ModelTool(model, project[0])
+ 
+ 
++@pytest.mark.parametrize("location", ["/elsewhere/models", "file:///elsewhere/models"])
++def test_an_experiment_with_files_outside_the_project_is_refused(location, project, tmp_path,
++                                                                monkeypatch):
++    root, runs = project
++    copy = tmp_path / "copy"
++    shutil.copytree(root, copy)
++    with sqlite3.connect(copy / ".gradflo" / "mlflow.db") as db:
++        db.execute("update experiments set artifact_location = ?", (location,))
++        db.execute("update logged_models set artifact_location = ?", (location + "/m-1/artifacts",))
++    db.close()
++    monkeypatch.setattr(mlflow.artifacts, "download_artifacts",
++                        lambda *a, **k: pytest.fail("downloaded"))
++    monkeypatch.setattr(mlflow.pyfunc, "load_model", lambda *a, **k: pytest.fail("loaded"))
++    with pytest.raises(ts.ToolError, match="outside this project"):
++        ts.ModelTool(runs["deliveries"], copy)
++
++
+ @pytest.mark.parametrize("change", [
+     "update logged_models set artifact_location = 'file:///elsewhere/models/m-1/artifacts'",
+     "update logged_models set artifact_location = 'mlflow-artifacts:/1/../../../elsewhere'",

@@ -1,0 +1,67 @@
+diff --git a/gradflo/tools_server.py b/gradflo/tools_server.py
+index 6d26cfe..b731946 100644
+--- a/gradflo/tools_server.py
++++ b/gradflo/tools_server.py
+@@ -181,6 +181,7 @@ class Reference:
+     X_train: pd.DataFrame | None = None
+     X_test: pd.DataFrame | None = None
+     y_test: np.ndarray | None = None
++    unseen: np.ndarray | None = None  # per test row: True when it is not also a training row
+     target: str | None = None
+     class_names: dict[Any, str] | None = None
+     about: str | None = None
+@@ -197,6 +198,16 @@ def about_the_data(doc: str | None) -> str | None:
+     return None
+ 
+ 
++def not_training_rows(X_train: pd.DataFrame, y_train: Any, X_test: pd.DataFrame,
++                      y_test: Any) -> np.ndarray:
++    """For each test row, True unless the same inputs and answer are also a training row."""
++    def keys(X: pd.DataFrame, y: Any) -> list[tuple]:
++        columns = [X[c].to_numpy() for c in X.columns] + [np.asarray(y)]
++        return [tuple(None if pd.isna(v) else plain(v) for v in row) for row in zip(*columns)]
++    seen = set(keys(X_train, y_train))
++    return np.array([key not in seen for key in keys(X_test, y_test)], dtype=bool)
++
++
+ def load_reference(script: Path, run: Any, columns: list[str]) -> Reference:
+     """Call `load_data` in the project's train.py with the settings the run logged."""
+     if not script.is_file():
+@@ -227,7 +238,8 @@ def load_reference(script: Path, run: Any, columns: list[str]) -> Reference:
+     names = (dict(enumerate(names)) if isinstance(names, (list, tuple)) else
+              names if isinstance(names, dict) else {})
+     return Reference(X_train.reset_index(drop=True), X_test.reset_index(drop=True),
+-                     np.asarray(y_test), getattr(y_train, "name", None),
++                     np.asarray(y_test), not_training_rows(X_train, y_train, X_test, y_test),
++                     getattr(y_train, "name", None),
+                      {k: str(v) for k, v in names.items()} or None, about_the_data(module.__doc__))
+ 
+ 
+@@ -540,11 +552,17 @@ class ModelTool:
+             self.no_range = ("There is no uncertainty range: the model gives no probabilities "
+                              "and is not a scikit-learn style regressor.")
+             return
++        # Only test rows the model was not trained on say how wrong it is on new rows.
++        unseen = ref.unseen
++        scores, lowest = scores[unseen], lowest[unseen]
+         self.cut = conformal_quantile(scores)
+         self.coverage = halves_coverage(scores, lowest)
+         if self.cut is None:
++            left_out = len(unseen) - len(scores)
+             self.no_range = (f"There is no uncertainty range: {len(scores)} held-out rows are "
+-                             f"too few for {LEVEL:.0%}.")
++                             f"too few for {LEVEL:.0%}."
++                             + (f" {left_out} test rows were also training rows." if left_out
++                                else ""))
+ 
+     def frame(self, rows: list[dict]) -> pd.DataFrame:
+         X = pd.DataFrame(rows, columns=self.names)
+@@ -636,7 +654,7 @@ class ModelTool:
+                 "measured_coverage": round(self.coverage, 3) if self.coverage else None,
+                 "measured_how": "500 random splits of the held-out rows, calibrating on one half "
+                                 "and counting on the other",
+-                "held_out_rows": len(ref.y_test),
++                "held_out_rows": int(np.count_nonzero(ref.unseen)),
+                 "means": "Over many cases like the training data, about this share of true values "
+                          "fall in the range. It is not a promise about any one case, and it is "
+                          "withheld when an input is unlike the training data."}
