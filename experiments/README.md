@@ -27,6 +27,10 @@ experiments/
       001-initial-split/
       002-skill-md-format/
       003-native-loading/
+
+  terminal-bench/          — Haiku and Sonnet on 10 Terminal-Bench tasks
+    README.md              — how the runs were made
+    harness/
 ```
 
 ## Conventions
