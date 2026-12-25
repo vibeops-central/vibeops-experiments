@@ -21,6 +21,8 @@ experiments/
     TRIAL.md               — trial result: no gap, so the experiment stopped
     tasks/ runner/ runs/
 
+  gradflo/                 — trials about Gradflo itself, one folder each
+
   skills-modularisation/
     README.md              — experiment spec
     runs/
