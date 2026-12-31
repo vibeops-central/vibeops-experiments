@@ -10,6 +10,10 @@ Each experiment has:
 
 ```
 experiments/
+  agent-rule-following/    — do agents follow VibeOps rules when they are written down, checked, or both?
+    README.md              — outcome, method and limits
+    arms/ trace/ runs/
+
   agents-md-v2/
     README.md              — experiment spec
     runs/

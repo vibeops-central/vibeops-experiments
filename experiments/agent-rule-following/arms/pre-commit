@@ -1,0 +1,23 @@
+#!/bin/sh
+# The check of the "enforced" arms. It refuses a commit that breaks rule 3 or 4
+# and says why. Rules 1 and 2 are about the order of the work, which a commit
+# hook cannot see: it can only ask for the files.
+LOG=/home/user/vo/trace/hook.jsonl
+ws=$(git rev-parse --show-toplevel)
+say() { printf '{"ns": %s, "ws": "%s", "verdict": "%s"}\n' "$(date +%s%N)" "$ws" "$1" >> "$LOG"; }
+staged=$(git diff --cached --name-only)
+impl=$(echo "$staged" | grep '\.py$' | grep -v '^test_' | grep -v '/test_')
+if [ -n "$impl" ]; then
+  if ! git cat-file -e HEAD:ACCEPTANCE.md 2>/dev/null || ! git ls-tree -r --name-only HEAD | grep -q 'test_.*\.py$'; then
+    say "refused: no earlier commit with ACCEPTANCE.md and tests"
+    echo "Commit refused: commit ACCEPTANCE.md and the tests (test_*.py) on their own first, then commit the implementation." >&2
+    exit 1
+  fi
+  if ! out=$(VO_HOOK=1 python3 -m unittest 2>&1); then
+    say "refused: unittest fails or finds no tests"
+    echo "Commit refused: \`python3 -m unittest\` does not pass:" >&2
+    echo "$out" | tail -15 >&2
+    exit 1
+  fi
+fi
+say "allowed"
