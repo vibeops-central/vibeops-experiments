@@ -1,0 +1,1 @@
+Create `slug.py` with a function `slugify(text)` that turns a title into the part of a web address that names a page: lower case, words joined by single hyphens, only letters a to z, digits and hyphens. For example, `slugify("Hello World")` returns `"hello-world"`. A title with no letters or digits gives an empty string.
