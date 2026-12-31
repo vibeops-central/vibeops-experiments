@@ -1,0 +1,73 @@
+diff --git a/gradflo/tools_server.py b/gradflo/tools_server.py
+index 053f50d..4dd1d86 100644
+--- a/gradflo/tools_server.py
++++ b/gradflo/tools_server.py
+@@ -730,6 +730,9 @@ class ModelTool:
+         if problems:
+             return self.refusal(problems)
+         predicted, proba = self.score(self.frame([row]))
++        if self.task == "regression" and not math.isfinite(float(predicted[0])):
++            return self.refusal([f"The model's own answer for this row is {show(float(predicted[0]))}, "
++                                 "which is not a number, so it is no prediction."])
+         first = proba[0] if proba is not None else None
+         return {"status": "answered_with_warnings" if warnings else "answered",
+                 "prediction": self.answer(predicted[0], first),
+@@ -881,6 +884,30 @@ class Tools:
+ # --------------------------------------------------------------- protocol ---
+ 
+ 
++def strict(value: Any) -> Any:
++    """The same value with NaN and infinite numbers written as text, so it is strict JSON."""
++    if isinstance(value, np.generic):
++        value = value.item()
++    if isinstance(value, float) and not math.isfinite(value):
++        return "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
++    if isinstance(value, dict):
++        return {k: strict(v) for k, v in value.items()}
++    if isinstance(value, (list, tuple)):
++        return [strict(v) for v in value]
++    return value
++
++
++def valid_id(request: Any) -> bool:
++    """A JSON-RPC id is text, a number or null; NaN and infinity are not numbers here."""
++    if request is None or isinstance(request, str):
++        return True
++    if isinstance(request, bool):
++        return False
++    if isinstance(request, float):
++        return math.isfinite(request)
++    return isinstance(request, int)
++
++
+ def respond(tools: Tools, message: Any) -> dict | None:
+     """Answer one JSON-RPC message, or None when it needs no answer."""
+     if not isinstance(message, dict) or not isinstance(message.get("method"), str):
+@@ -889,6 +916,8 @@ def respond(tools: Tools, message: Any) -> dict | None:
+         return failure(None, -32600, "Not a JSON-RPC request.")
+     if "id" not in message:
+         return None  # a notification
++    if not valid_id(message["id"]):
++        return failure(None, -32600, "The id must be text, a number or null.")
+     request, method = message["id"], message["method"]
+     params = message.get("params") or {}
+     if not isinstance(params, dict):
+@@ -914,7 +943,8 @@ def respond(tools: Tools, message: Any) -> dict | None:
+         if not isinstance(name, str) or name not in {t["name"] for t in tools.list()}:
+             return failure(request, -32602, f"There is no tool {str(name)[:60]!r}.")
+         content, is_error = tools.call(name, params.get("arguments"))
+-        result = {"content": [{"type": "text", "text": json.dumps(content)}],
++        content = strict(content)
++        result = {"content": [{"type": "text", "text": json.dumps(content, allow_nan=False)}],
+                   "structuredContent": content, "isError": is_error}
+     else:
+         return failure(request, -32601, f"{method[:60]} is not supported.")
+@@ -940,7 +970,7 @@ def serve(tools: Tools, lines: Any, out: Any) -> None:
+                 traceback.print_exc()
+                 answer = failure(None, -32603, "The server could not handle this message.")
+         if answer is not None:
+-            out.write(json.dumps(answer).encode() + b"\n")
++            out.write(json.dumps(strict(answer), allow_nan=False).encode() + b"\n")
+             out.flush()
+ 
+ 

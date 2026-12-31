@@ -20,6 +20,10 @@ experiments/
       001-gotchas-validation/
         results.md
 
+  budget-caps/             — does telling an agent its budget change what it spends?
+    README.md              — outcome, method and limits
+    tasks/ runs/
+
   haiku-vs-sonnet/         — does VibeOps close the Haiku to Sonnet gap, and at what cost?
     README.md              — pre-registration and changes
     TRIAL.md               — trial result: no gap, so the experiment stopped

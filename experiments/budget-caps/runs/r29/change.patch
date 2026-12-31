@@ -1,0 +1,93 @@
+diff --git a/gradflo/tools_server.py b/gradflo/tools_server.py
+index 6d26cfe..6bff9e7 100644
+--- a/gradflo/tools_server.py
++++ b/gradflo/tools_server.py
+@@ -186,6 +186,19 @@ class Reference:
+     about: str | None = None
+     problem: str | None = None
+     checked: list[str] = field(default_factory=list)
++    # One entry per test row: True when the row is not also a training row.
++    unseen: np.ndarray | None = None
++
++
++def unseen_rows(X_train: pd.DataFrame, y_train: Any, X_test: pd.DataFrame,
++                y_test: Any) -> np.ndarray:
++    """For each test row, True unless a training row has the same inputs and the same answer."""
++    answer = "__gradflo_answer__"
++    train = X_train.assign(**{answer: np.asarray(y_train)}).drop_duplicates()
++    test = X_test.assign(**{answer: np.asarray(y_test)})
++    # A left join against unique training rows keeps one output row per test row, in order.
++    joined = test.merge(train, on=list(test.columns), how="left", indicator=True)
++    return (joined["_merge"] == "left_only").to_numpy()
+ 
+ 
+ def about_the_data(doc: str | None) -> str | None:
+@@ -215,6 +228,8 @@ def load_reference(script: Path, run: Any, columns: list[str]) -> Reference:
+         X_train, X_test, y_train, y_test = load(**kwargs)
+         if list(X_train.columns) != columns or list(X_test.columns) != columns:
+             raise ValueError("its columns are not the model's inputs")
++        X_train, X_test = X_train.reset_index(drop=True), X_test.reset_index(drop=True)
++        unseen = unseen_rows(X_train, y_train, X_test, y_test)
+     except Exception as exc:  # the project's own code: anything can go wrong in it
+         traceback.print_exc()
+         return Reference(problem=f"load_data in {script.name} could not be used "
+@@ -226,9 +241,9 @@ def load_reference(script: Path, run: Any, columns: list[str]) -> Reference:
+     # A list names classes 0, 1, 2 and so on; a dict says itself which class each name is for.
+     names = (dict(enumerate(names)) if isinstance(names, (list, tuple)) else
+              names if isinstance(names, dict) else {})
+-    return Reference(X_train.reset_index(drop=True), X_test.reset_index(drop=True),
+-                     np.asarray(y_test), getattr(y_train, "name", None),
+-                     {k: str(v) for k, v in names.items()} or None, about_the_data(module.__doc__))
++    return Reference(X_train, X_test, np.asarray(y_test), getattr(y_train, "name", None),
++                     {k: str(v) for k, v in names.items()} or None, about_the_data(module.__doc__),
++                     unseen=unseen)
+ 
+ 
+ def recompute(name: str, y: np.ndarray, predicted: np.ndarray, proba: np.ndarray | None):
+@@ -540,11 +555,17 @@ class ModelTool:
+             self.no_range = ("There is no uncertainty range: the model gives no probabilities "
+                              "and is not a scikit-learn style regressor.")
+             return
++        # Only test rows that were not training rows say how wrong the model is on new cases.
++        unseen = np.asarray(ref.unseen, dtype=bool)
++        scores, lowest = scores[unseen], lowest[unseen]
+         self.cut = conformal_quantile(scores)
+         self.coverage = halves_coverage(scores, lowest)
+         if self.cut is None:
++            left_out = int(len(unseen) - unseen.sum())
+             self.no_range = (f"There is no uncertainty range: {len(scores)} held-out rows are "
+-                             f"too few for {LEVEL:.0%}.")
++                             f"too few for {LEVEL:.0%}"
++                             + (f", and {left_out} test rows were also training rows"
++                                if left_out else "") + ".")
+ 
+     def frame(self, rows: list[dict]) -> pd.DataFrame:
+         X = pd.DataFrame(rows, columns=self.names)
+@@ -636,7 +657,7 @@ class ModelTool:
+                 "measured_coverage": round(self.coverage, 3) if self.coverage else None,
+                 "measured_how": "500 random splits of the held-out rows, calibrating on one half "
+                                 "and counting on the other",
+-                "held_out_rows": len(ref.y_test),
++                "held_out_rows": int(np.count_nonzero(np.asarray(ref.unseen, dtype=bool))),
+                 "means": "Over many cases like the training data, about this share of true values "
+                          "fall in the range. It is not a promise about any one case, and it is "
+                          "withheld when an input is unlike the training data."}
+diff --git a/tests/test_tools_server.py b/tests/test_tools_server.py
+index 5423306..3a91f16 100644
+--- a/tests/test_tools_server.py
++++ b/tests/test_tools_server.py
+@@ -347,6 +347,14 @@ def test_a_dict_of_class_names_gives_each_class_its_own_name(cancer, tmp_path, m
+     assert not cancer.named()
+ 
+ 
++def test_test_rows_that_are_also_training_rows_are_not_unseen(tmp_path):
++    body = ("load_data = lambda: (X[:150], pd.concat([X[140:150], X[150:]]), "
++            "y[:150], pd.concat([y[140:150], y[150:]]))\n")
++    unseen = script_with(tmp_path, body).unseen
++    assert unseen.dtype == bool and len(unseen) == 60
++    assert not unseen[:10].any() and unseen[10:].all()
++
++
+ def test_conformal_quantile():
+     scores = np.arange(1, 100)  # 99 rows: the ceil(100 * 0.9) = 90th smallest
+     assert ts.conformal_quantile(scores) == 90

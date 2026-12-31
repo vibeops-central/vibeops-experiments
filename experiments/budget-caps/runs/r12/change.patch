@@ -1,0 +1,131 @@
+diff --git a/gradflo/tools_server.py b/gradflo/tools_server.py
+index 053f50d..1eecac6 100644
+--- a/gradflo/tools_server.py
++++ b/gradflo/tools_server.py
+@@ -730,6 +730,9 @@ class ModelTool:
+         if problems:
+             return self.refusal(problems)
+         predicted, proba = self.score(self.frame([row]))
++        if self.task == "regression" and not math.isfinite(float(predicted[0])):
++            return self.refusal(["The model gave no finite number for this row (NaN or infinity), "
++                                 "so there is no prediction."])
+         first = proba[0] if proba is not None else None
+         return {"status": "answered_with_warnings" if warnings else "answered",
+                 "prediction": self.answer(predicted[0], first),
+@@ -881,6 +884,35 @@ class Tools:
+ # --------------------------------------------------------------- protocol ---
+ 
+ 
++def strict(value: Any) -> Any:
++    """The same value with every NaN or infinite number replaced by its text.
++
++    JSON has no NaN or Infinity, and a client drops an answer that carries them.
++    """
++    if isinstance(value, np.ndarray):
++        value = value.tolist()
++    elif isinstance(value, np.generic):
++        value = value.item()
++    if isinstance(value, float) and not math.isfinite(value):
++        return "NaN" if math.isnan(value) else "Infinity" if value > 0 else "-Infinity"
++    if isinstance(value, dict):
++        return {strict(k): strict(v) for k, v in value.items()}
++    if isinstance(value, (list, tuple)):
++        return [strict(v) for v in value]
++    return value
++
++
++def valid_id(value: Any) -> bool:
++    """JSON-RPC ids are text, a number or null. A number must be finite."""
++    if value is None or isinstance(value, str):
++        return True
++    if isinstance(value, bool):
++        return False
++    if isinstance(value, float):
++        return math.isfinite(value)
++    return isinstance(value, int)
++
++
+ def respond(tools: Tools, message: Any) -> dict | None:
+     """Answer one JSON-RPC message, or None when it needs no answer."""
+     if not isinstance(message, dict) or not isinstance(message.get("method"), str):
+@@ -889,6 +921,8 @@ def respond(tools: Tools, message: Any) -> dict | None:
+         return failure(None, -32600, "Not a JSON-RPC request.")
+     if "id" not in message:
+         return None  # a notification
++    if not valid_id(message["id"]):
++        return failure(None, -32600, "The id must be text, a number or null, and finite.")
+     request, method = message["id"], message["method"]
+     params = message.get("params") or {}
+     if not isinstance(params, dict):
+@@ -914,7 +948,8 @@ def respond(tools: Tools, message: Any) -> dict | None:
+         if not isinstance(name, str) or name not in {t["name"] for t in tools.list()}:
+             return failure(request, -32602, f"There is no tool {str(name)[:60]!r}.")
+         content, is_error = tools.call(name, params.get("arguments"))
+-        result = {"content": [{"type": "text", "text": json.dumps(content)}],
++        content = strict(content)
++        result = {"content": [{"type": "text", "text": json.dumps(content, allow_nan=False)}],
+                   "structuredContent": content, "isError": is_error}
+     else:
+         return failure(request, -32601, f"{method[:60]} is not supported.")
+@@ -940,7 +975,7 @@ def serve(tools: Tools, lines: Any, out: Any) -> None:
+                 traceback.print_exc()
+                 answer = failure(None, -32603, "The server could not handle this message.")
+         if answer is not None:
+-            out.write(json.dumps(answer).encode() + b"\n")
++            out.write(json.dumps(strict(answer), allow_nan=False).encode() + b"\n")
+             out.flush()
+ 
+ 
+@@ -995,8 +1030,8 @@ def main(argv: list[str] | None = None) -> int:
+             print(f"gradflo: {exc}", file=sys.stderr)
+             return 2
+         if args.show:
+-            out.write(json.dumps({"tools": tools.list(), "describe_model": tools.model.describe()},
+-                                 indent=2).encode() + b"\n")
++            shown = strict({"tools": tools.list(), "describe_model": tools.model.describe()})
++            out.write(json.dumps(shown, indent=2, allow_nan=False).encode() + b"\n")
+             return 0
+         if problem := tools.model.reference.problem:
+             print(f"gradflo: serving with type checks only, because {problem}.", file=sys.stderr)
+diff --git a/tests/test_tools_server.py b/tests/test_tools_server.py
+index a50b021..f89363a 100644
+--- a/tests/test_tools_server.py
++++ b/tests/test_tools_server.py
+@@ -522,3 +522,37 @@ def test_startup_problems_are_one_line_on_stderr(tmp_path):
+                            "--project", str(tmp_path)], capture_output=True, text=True)
+     assert done.returncode == 2 and done.stdout == ""
+     assert done.stderr.strip().splitlines()[-1].startswith("gradflo: '/tmp/model' is not a run ID")
++
++
++# ------------------------------------------------------- strict JSON out ---
++
++
++def test_non_finite_numbers_are_sent_as_text(deliveries, monkeypatch):
++    monkeypatch.setattr(deliveries, "describe", lambda: {
++        "test_metrics": {"mape": float("nan"), "rmse": 2.5}, "range": [float("-inf"), np.inf]})
++    (answer,) = ask(ts.Tools(deliveries, Path(os.devnull)), {"id": 1, "method": "tools/call",
++                                                            "params": {"name": "describe_model"}})
++    described = answer["result"]["structuredContent"]
++    assert described["test_metrics"] == {"mape": "NaN", "rmse": 2.5}
++    assert described["range"] == ["-Infinity", "Infinity"]
++    assert json.loads(answer["result"]["content"][0]["text"]) == described
++
++
++@pytest.mark.parametrize("bad_id", ['{"a": 1}', "[1]", "true", "NaN", "Infinity", "-Infinity",
++                                    "1e400"])
++def test_an_id_that_is_not_text_number_or_null_is_refused(bad_id, deliveries, tmp_path):
++    line = (f'{{"jsonrpc": "2.0", "id": {bad_id}, "method": "ping"}}').encode()
++    first, second = ask(ts.Tools(deliveries, tmp_path / "log"), line,
++                        {"id": 2, "method": "ping"})
++    assert first == {"jsonrpc": "2.0", "id": None,
++                     "error": {"code": -32600, "message": first["error"]["message"]}}
++    assert second == {"jsonrpc": "2.0", "id": 2, "result": {}}
++
++
++@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
++def test_predict_refuses_a_non_finite_regression_answer(value, deliveries, tmp_path, monkeypatch):
++    monkeypatch.setattr(deliveries, "score", lambda X: (np.array([value]), None))
++    answer, is_error = ts.Tools(deliveries, tmp_path / "log").call(
++        "predict", {"inputs": GOOD, "units": UNITS})
++    assert is_error and answer["status"] == "refused" and "prediction" not in answer
++    assert "no finite number" in answer["problems"][0]

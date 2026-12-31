@@ -1,0 +1,50 @@
+diff --git a/gradflo/tools_server.py b/gradflo/tools_server.py
+index 714b605..70654ed 100644
+--- a/gradflo/tools_server.py
++++ b/gradflo/tools_server.py
+@@ -162,6 +162,15 @@ def find_model(model: str, root: Path) -> Found:
+         if not folder.is_relative_to(artifacts) or not folder.is_dir():
+             raise ToolError(f"The files of {model} are not in {artifacts}.")
+     else:
++        if artifacts is not None and (location.startswith("file:") or "://" not in location):
++            # A local folder is read in place, so it must be inside the project. The store
++            # entry is what decides where, and it can name any folder on this machine.
++            parsed = urlparse(location)
++            path = unquote(parsed.path) if parsed.scheme else location
++            if parsed.netloc not in ("", "localhost") or not Path(path).resolve().is_relative_to(
++                    root.resolve()):
++                raise ToolError(f"The files of {model} are outside this project ({location}), "
++                                "so they are not loaded.")
+         try:
+             folder = Path(mlflow.artifacts.download_artifacts(
+                 artifact_uri=location, dst_path=tempfile.mkdtemp(prefix="gradflo-tool-")
+diff --git a/tests/test_tools_server.py b/tests/test_tools_server.py
+index 8825668..5e2c7e3 100644
+--- a/tests/test_tools_server.py
++++ b/tests/test_tools_server.py
+@@ -148,6 +148,25 @@ def test_a_store_entry_that_points_elsewhere_is_not_followed(change, project, tm
+         ts.ModelTool("models:/delivery-time/1", root)
+ 
+ 
++@pytest.mark.parametrize("as_uri", [True, False], ids=["file-address", "bare-path"])
++def test_a_model_whose_experiment_keeps_files_outside_the_project_is_refused(
++        as_uri, project, tmp_path, monkeypatch):
++    root = tmp_path / "copy"
++    shutil.copytree(project[0], root)
++    outside = (tmp_path / "elsewhere").resolve()
++    where = (lambda p: p.as_uri()) if as_uri else str
++    with sqlite3.connect(root / ".gradflo" / "mlflow.db") as db:
++        db.execute("update experiments set artifact_location = ?", (where(outside),))
++        db.execute("update logged_models set artifact_location = ? || '/' || model_id",
++                   (where(outside),))
++    db.close()
++    monkeypatch.setattr(mlflow.artifacts, "download_artifacts",
++                        lambda *a, **k: pytest.fail("downloaded"))
++    monkeypatch.setattr(mlflow.pyfunc, "load_model", lambda *a, **k: pytest.fail("loaded"))
++    with pytest.raises(ts.ToolError, match="outside this project"):
++        ts.ModelTool(project[1]["deliveries"], root)
++
++
+ def test_a_missing_store_or_run_is_one_plain_line(project, tmp_path):
+     with pytest.raises(ts.ToolError, match="Train a model first"):
+         ts.ModelTool("0" * 32, tmp_path)

@@ -1,0 +1,3 @@
+`Column` in `gradflo/tools_server.py` learns what a model's input column looked like in the training data, and `Column.check` checks one value against it. A text column with more different values than `MAX_CATEGORIES` is not handled: after `learn`, `check` accepts a value that was never in the training data without a word.
+
+Wanted: such a column still has `allowed` as `None` and no `enum` in its `schema()`, because the values are too many to list. `check` of a value that was in the training data returns `(value, None, None)`. `check` of a value that was not returns the value, no problem, and a warning that contains the words "never in the training data". Columns with few values, and number columns, behave as before.

@@ -1,0 +1,53 @@
+diff --git a/gradflo/tools_server.py b/gradflo/tools_server.py
+index 88c593d..5bc29f1 100644
+--- a/gradflo/tools_server.py
++++ b/gradflo/tools_server.py
+@@ -324,6 +324,7 @@ class Column:
+     seen: tuple[float, float] | None = None
+     allowed: list[Any] | None = None
+     typical: Any = None
++    vocabulary: frozenset | None = field(default=None, repr=False)  # too many to list; kept to check against
+ 
+     @property
+     def kind(self) -> str:
+@@ -338,7 +339,9 @@ class Column:
+         if len(distinct) <= (2 if numeric else MAX_CATEGORIES):
+             # A number that only ever took one or two values is a code, not a scale.
+             self.allowed, self.typical = distinct, plain(values.mode().iloc[0])
+-        elif numeric:
++        elif not numeric:
++            self.vocabulary = frozenset(distinct)
++        else:
+             low, high = distinct[0], distinct[-1]
+             self.seen = (low, high)
+             middle = float(values.median())
+@@ -390,6 +393,9 @@ class Column:
+                     gap and abs(value - a) <= gap / 100 for a in self.allowed):
+                 return None, (f"{self.name} is {show(value)[:60]}, which was never in the training "
+                               f"data. It has only seen {', '.join(map(show, self.allowed))}."), None
++        if self.vocabulary is not None and value not in self.vocabulary:
++            return value, None, (f"{self.name} is {show(value)[:60]}, which was never in the training "
++                                 "data, so the answer may be less reliable.")
+         if self.limits and not self.limits[0] <= value <= self.limits[1]:
+             if self.stated:
+                 return None, (f"{self.name} is {show(value)}, outside the limits the project "
+diff --git a/tests/test_tools_server.py b/tests/test_tools_server.py
+index 5dde95d..d3c78c5 100644
+--- a/tests/test_tools_server.py
++++ b/tests/test_tools_server.py
+@@ -287,6 +287,15 @@ def test_two_valued_numbers_are_codes_and_may_be_rounded():
+     assert "never in the training data" in column.check(0)[1]
+ 
+ 
++def test_text_with_too_many_values_is_checked_without_listing_them():
++    column = ts.Column("word", "string")
++    column.learn(pd.Series([f"w{i}" for i in range(ts.MAX_CATEGORIES + 1)]))
++    assert column.allowed is None and "enum" not in column.schema()
++    assert column.check("w5") == ("w5", None, None)
++    value, problem, warning = column.check("zebra")
++    assert value == "zebra" and problem is None and "never in the training data" in warning
++
++
+ # -------------------------------------------------------------- the answers ---
+ 
+ 

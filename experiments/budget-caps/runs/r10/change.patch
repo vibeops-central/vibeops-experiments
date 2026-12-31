@@ -1,0 +1,94 @@
+diff --git a/gradflo/tools_server.py b/gradflo/tools_server.py
+index 6d26cfe..bc7587a 100644
+--- a/gradflo/tools_server.py
++++ b/gradflo/tools_server.py
+@@ -181,6 +181,7 @@ class Reference:
+     X_train: pd.DataFrame | None = None
+     X_test: pd.DataFrame | None = None
+     y_test: np.ndarray | None = None
++    unseen: np.ndarray | None = None  # one per test row: True when it is not also a training row
+     target: str | None = None
+     class_names: dict[Any, str] | None = None
+     about: str | None = None
+@@ -197,6 +198,21 @@ def about_the_data(doc: str | None) -> str | None:
+     return None
+ 
+ 
++def unseen_rows(X_train: pd.DataFrame, y_train: Any, X_test: pd.DataFrame,
++                y_test: Any) -> np.ndarray:
++    """True for each test row that is not also a training row (same inputs and same answer)."""
++    def rows(X: pd.DataFrame, y: Any) -> pd.DataFrame:
++        frame = pd.DataFrame(np.asarray(X), columns=[f"x{i}" for i in range(X.shape[1])])
++        frame["answer"] = np.asarray(y)
++        return frame
++    train = rows(X_train, y_train).drop_duplicates()
++    test = rows(X_test, y_test)
++    test["_position"] = np.arange(len(test))
++    merged = test.merge(train, how="left", indicator="_found", on=list(test.columns[:-1]))
++    merged = merged.sort_values("_position")
++    return (merged["_found"] == "left_only").to_numpy()
++
++
+ def load_reference(script: Path, run: Any, columns: list[str]) -> Reference:
+     """Call `load_data` in the project's train.py with the settings the run logged."""
+     if not script.is_file():
+@@ -226,8 +242,9 @@ def load_reference(script: Path, run: Any, columns: list[str]) -> Reference:
+     # A list names classes 0, 1, 2 and so on; a dict says itself which class each name is for.
+     names = (dict(enumerate(names)) if isinstance(names, (list, tuple)) else
+              names if isinstance(names, dict) else {})
++    unseen = unseen_rows(X_train, y_train, X_test, y_test)
+     return Reference(X_train.reset_index(drop=True), X_test.reset_index(drop=True),
+-                     np.asarray(y_test), getattr(y_train, "name", None),
++                     np.asarray(y_test), unseen, getattr(y_train, "name", None),
+                      {k: str(v) for k, v in names.items()} or None, about_the_data(module.__doc__))
+ 
+ 
+@@ -529,12 +546,19 @@ class ModelTool:
+             column.learn(ref.X_train[column.name])
+         self.joint = Joint(ref.X_train, self.columns)
+ 
+-        predicted, proba = self.score(ref.X_test)
++        # Only test rows that were not also training rows count as held out.
++        unseen = np.asarray(ref.unseen, dtype=bool)
++        left_out = int(len(unseen) - unseen.sum())
++        if not unseen.any():
++            self.no_range = self.too_few(0, left_out)
++            return
++        X_held, y_held = ref.X_test[unseen], ref.y_test[unseen]
++        predicted, proba = self.score(X_held)
+         if self.task == "regression":
+-            scores = np.abs(ref.y_test.astype(float) - predicted.astype(float))
++            scores = np.abs(y_held.astype(float) - predicted.astype(float))
+             lowest = np.zeros(len(scores))
+         elif proba is not None:
+-            truth = [self.classes.index(plain(y)) for y in ref.y_test]
++            truth = [self.classes.index(plain(y)) for y in y_held]
+             scores, lowest = 1 - proba[np.arange(len(truth)), truth], 1 - proba.max(1)
+         else:
+             self.no_range = ("There is no uncertainty range: the model gives no probabilities "
+@@ -543,8 +567,14 @@ class ModelTool:
+         self.cut = conformal_quantile(scores)
+         self.coverage = halves_coverage(scores, lowest)
+         if self.cut is None:
+-            self.no_range = (f"There is no uncertainty range: {len(scores)} held-out rows are "
+-                             f"too few for {LEVEL:.0%}.")
++            self.no_range = self.too_few(len(scores), left_out)
++
++    @staticmethod
++    def too_few(kept: int, left_out: int) -> str:
++        text = (f"There is no uncertainty range: {kept} held-out rows are too few for {LEVEL:.0%}")
++        if left_out:
++            text += f", and {left_out} test rows were also training rows"
++        return text + "."
+ 
+     def frame(self, rows: list[dict]) -> pd.DataFrame:
+         X = pd.DataFrame(rows, columns=self.names)
+@@ -636,7 +666,7 @@ class ModelTool:
+                 "measured_coverage": round(self.coverage, 3) if self.coverage else None,
+                 "measured_how": "500 random splits of the held-out rows, calibrating on one half "
+                                 "and counting on the other",
+-                "held_out_rows": len(ref.y_test),
++                "held_out_rows": int(np.sum(ref.unseen)),
+                 "means": "Over many cases like the training data, about this share of true values "
+                          "fall in the range. It is not a promise about any one case, and it is "
+                          "withheld when an input is unlike the training data."}
